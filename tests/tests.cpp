@@ -394,6 +394,78 @@ void testBodyBurnsAway() {
     CHECK(rigidCells(s) == 0);
 }
 
+void testPouredSandKeepsFalling() {
+    // Hold a brush still and pour, the way the sandbox does. The stream
+    // crosses chunk borders and lands on its own pile.
+    Sandbox s(2);
+    s.basin();
+    MaterialId sand = s.id("sand");
+    for (int tick = 0; tick < 150; ++tick) {
+        for (int dy = -4; dy <= 4; ++dy) {
+            for (int dx = -4; dx <= 4; ++dx) {
+                if (dx * dx + dy * dy > 16) continue;
+                const Cell* c = s.engine.world().cellPtr(126 + dx, 20 + dy);
+                if (c && c->material == 0) s.engine.world().paint(126 + dx, 20 + dy, sand);
+            }
+        }
+        s.engine.step();
+    }
+    int poured = s.count("sand");
+    // A second after the pour stops, nothing may still be hanging in the air:
+    // free fall from the brush to the pile takes less than half that.
+    s.run(60);
+    int hanging = 0;
+    for (int y = 0; y < 110; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            if (s.engine.world().cellPtr(x, y)->material == sand) ++hanging;
+        }
+    }
+    CHECK(hanging == 0);
+    CHECK(s.count("sand") == poured);
+    // And the pile is a pile, not a spike: wider than it is tall.
+    s.run(400);
+    int top = kHeight, left = kWidth, right = 0;
+    for (int y = 0; y < 180; ++y) {
+        for (int x = 8; x < kWidth - 8; ++x) {
+            if (s.engine.world().cellPtr(x, y)->material != sand) continue;
+            top = std::min(top, y);
+            left = std::min(left, x);
+            right = std::max(right, x);
+        }
+    }
+    CHECK(right - left > 180 - top);
+    CHECK(s.engine.sim().activeChunks() == 0);
+}
+
+void testSplashFansOut() {
+    Sandbox s;
+    s.basin();
+    s.fill(8, 130, 247, 179, "water");
+    CHECK(s.engine.physics().createBox(128.0f, 10.0f, 22, 16, s.id("wood"), 0.2f) != nullptr);
+    // Find the moment the crate hits and throws water up.
+    size_t most = 0;
+    int columns = 0;
+    for (int tick = 0; tick < 90; ++tick) {
+        s.engine.step();
+        const auto& particles = s.engine.particles().particles();
+        if (particles.size() <= most) continue;
+        most = particles.size();
+        std::vector<char> seen(kWidth, 0);
+        columns = 0;
+        for (const Particle& p : particles) {
+            int x = static_cast<int>(p.x);
+            if (x >= 0 && x < kWidth && !seen[x]) {
+                seen[x] = 1;
+                ++columns;
+            }
+        }
+    }
+    CHECK(most > 100);
+    // The splash leaves the surface across a wide band on both sides of the
+    // crate, not from one or two columns.
+    CHECK(columns >= 20);
+}
+
 uint64_t runMixedScene(unsigned threads) {
     Sandbox s(threads);
     s.basin();
@@ -437,6 +509,8 @@ int main() {
         {"wood floats, steel sinks", testWoodFloatsSteelSinks},
         {"body splits when cut", testBodySplitsWhenCut},
         {"body burns away", testBodyBurnsAway},
+        {"poured sand keeps falling", testPouredSandKeepsFalling},
+        {"splash fans out", testSplashFansOut},
         {"threads do not change the result", testThreadsDoNotChangeTheResult},
     };
 

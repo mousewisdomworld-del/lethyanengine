@@ -77,6 +77,13 @@ public:
     Vec2 position(const PixelBody& body) const;
     float angle(const PixelBody& body) const;
     bool awake(const PixelBody& body) const;
+    Vec2 velocity(const PixelBody& body) const;
+    float mass(const PixelBody& body) const;
+
+    // The body that owns the rigid cell at (x, y), or nullptr.
+    PixelBody* bodyAt(int x, int y);
+    // A sudden push at a world point: impulse = mass x change of velocity.
+    void applyImpulse(PixelBody& body, Vec2 impulse, Vec2 point);
 
     // Removes every body (and its pixels from the grid).
     void clear();
@@ -85,6 +92,7 @@ private:
     void syncFromGrid(PixelBody& body);
     void unstamp(PixelBody& body);
     void stamp(PixelBody& body);
+    int walkAlongSurface(int& x, int& y, int dir, int steps) const;
     void applyBuoyancy(PixelBody& body);
     void resolveDamage(PixelBody& body);
     bool rebuildShapes(PixelBody& body);

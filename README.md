@@ -17,16 +17,56 @@ cmake --build build --config Release
 
 This produces:
 
-- `lethyan_sandbox` – the interactive sandbox (needs a display)
-- `lethyan_tests` – headless behaviour tests (`ctest --test-dir build` or run it directly)
+- `lethyan_game` – the game demo: a rider and a horse in a camp built out of simulated pixels
+- `lethyan_sandbox` – the interactive sandbox for painting materials
+- `lethyan_tests`, `lethyan_game_tests` – headless behaviour tests (`ctest --test-dir build`, or run them directly)
 
-The sandbox has the default materials built in, so the executable runs on its
-own. A `data/materials.ini` next to it takes precedence, which lets you change
-materials without rebuilding.
+Both windowed programs have their materials built in, so each executable runs
+on its own. For the sandbox, a `data/materials.ini` next to it takes
+precedence, which lets you change materials without rebuilding.
 
-Options: `-DLETHYAN_BUILD_APP=OFF` skips the sandbox and SDL3,
-`-DLETHYAN_BUILD_TESTS=OFF` skips the tests. On Linux, SDL3 needs the usual
-X11 or Wayland development packages; an installed SDL3 is used if CMake finds one.
+Prebuilt Windows executables are in `demo/`: `LethyanGameDemo.exe` and
+`LethyanEngineDemo.exe` (the sandbox).
+
+Options: `-DLETHYAN_BUILD_GAME=OFF` and `-DLETHYAN_BUILD_APP=OFF` skip the game
+and the sandbox (and SDL3, if both are off), `-DLETHYAN_BUILD_TESTS=OFF` skips
+the tests. On Linux, SDL3 needs the usual X11 or Wayland development packages;
+an installed SDL3 is used if CMake finds one.
+
+## Game demo
+
+A small side-view camp at dusk. The hall, the campfire, the torch, the flag
+and every prop are made of engine cells, so they are part of the simulation:
+the vial's water runs down the thatch, dousing the campfire raises steam and
+dims its light, and barrels, crates, the chest, the bench and the archery
+target are rigid bodies that can be knocked about.
+
+| Input | Action |
+| --- | --- |
+| `A` / `D` or arrows | Walk, or ride when mounted |
+| `Shift` | Run / gallop |
+| `E` | Get on or off the horse (stand next to it to mount) |
+| Left mouse or `J` | Swing the sword |
+| Right mouse or `K` | Throw a vial of water; with the mouse it lands where you click |
+| `R` | Start over |
+| `Esc` | Quit |
+
+- **Rider and horse** are animated procedurally (`game/rig.cpp`): no sprites or
+  stored frames. Limbs are placed each tick by two-bone inverse kinematics
+  from the speed and stride phase, each hoof and boot is planted on the
+  ground actually under it, the horse blends between walk, trot and gallop
+  footfall patterns, and the cape and tail trail by how fast they are moving.
+- **The sword** knocks rigid bodies, cuts grass and cloth, and flings loose
+  material such as water or sand.
+- **The vial** shatters when it hits anything hard (terrain, powder, a rigid
+  body) above a small speed: its water and glass become ordinary cells. Liquid
+  does not break it.
+- The far wall of the hall, the fence, and the backdrop layers are painted
+  scenery. Everything else on screen is simulated.
+
+The game draws a 480x270 picture on the CPU (`Game::render`) and the window
+scales it up by a whole number; `Game` itself has no window or graphics
+dependency, which is what lets `lethyan_game_tests` drive it without a display.
 
 ## Sandbox controls
 
@@ -132,8 +172,11 @@ engine/
   render/      cell colours, ChunkRenderer (SDL3)
   app/         the sandbox and its starting scene
   engine.h     Engine: owns and steps everything
+game/          the game demo: Game (rules), rig (procedural animation),
+               scene (the camp), canvas (software drawing), main (window)
 data/          materials.ini
-tests/         headless tests
+demo/          prebuilt Windows executables
+tests/         headless tests for the engine and for the game
 ```
 
 ## Known limits

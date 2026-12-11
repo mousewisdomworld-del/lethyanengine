@@ -26,6 +26,9 @@ public:
 
     const MaterialTable& materials() const { return materials_; }
     World& world() { return world_; }
+    const World& world() const { return world_; }
+    const ParticleSystem& particles() const { return particles_; }
+    const PhysicsWorld& physics() const { return physics_; }
     CellSim& sim() { return sim_; }
     ParticleSystem& particles() { return particles_; }
     PhysicsWorld& physics() { return physics_; }

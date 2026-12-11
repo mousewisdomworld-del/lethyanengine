@@ -17,6 +17,8 @@ constexpr int kBurnTemp = 250;
 constexpr int kSlideBudget = 12;  // sideways moves a fluid gets after each fall
 constexpr int kLedgeMomentum = 6;  // push a fluid has when it is driven off a ledge
 constexpr int kMaxDrift = 3;       // sideways cells per tick while falling
+constexpr int kRollSteps = 5;      // extra cells a rolling grain travels down a slope per tick
+constexpr int kMaxPull = 20;       // waiting cells pulled along behind one that moved
 constexpr int kSight = 24;        // how far a fluid looks sideways for a drop
 
 constexpr int kFluidWakePad = kMaxDispersion + 1;
@@ -36,6 +38,7 @@ struct ChunkUpdater {
     const int* passOf;    // pass in which each of the four groups runs
     DirtyRect own;        // wakes inside this chunk, merged under the lock at the end
     int scanX = 0, scanY = 0;  // cell currently being updated
+    bool releasing = false;    // inside releaseWaiting
 
     Chunk* chunkAt(int lx, int ly) const {
         return chunk.neighbors[(ly >> kChunkShift) + 1][(lx >> kChunkShift) + 1];
@@ -184,7 +187,10 @@ struct ChunkUpdater {
 
     // Straight vertical movement. Falling things accelerate; rising gas moves
     // one cell per tick. Returns the cell's new location, or nullptr.
-    Cell* moveVertical(int x, int y, Cell& cell, const MaterialDef& m, int dy, int* newY = nullptr) {
+    // `congested` is set when the cell was stopped short by loose material
+    // that is itself on the move, the way a fast grain catches a slow one.
+    Cell* moveVertical(int x, int y, Cell& cell, const MaterialDef& m, int dy, int* newY = nullptr,
+                       bool* congested = nullptr) {
         int vy = 0, speed = 1;
         if (dy > 0) {
             vy = std::min<int>(cell.vy + kGravity, kMaxFallVy);
@@ -194,7 +200,10 @@ struct ChunkUpdater {
         int cy = y;
         for (int s = 0; s < speed; ++s) {
             Cell* target = at(x, cy + dy);
-            if (!canEnter(m, target, dy)) break;
+            if (!canEnter(m, target, dy)) {
+                if (congested) *congested = target && isLoose(*target) && target->vy != 0;
+                break;
+            }
             bool intoMatter = target->material != 0;
             std::swap(*cur, *target);
             cur = target;
@@ -221,6 +230,13 @@ struct ChunkUpdater {
         return cur;
     }
 
+    // Loose material: something that moves on its own.
+    bool isLoose(const Cell& c) const {
+        if (c.material == 0 || c.rigid()) return false;
+        Phase phase = mats[c.material].phase;
+        return phase == Phase::Powder || phase == Phase::Liquid || phase == Phase::Gas;
+    }
+
     // One step diagonally in direction dy. `side` receives the side taken.
     Cell* moveDiagonal(int x, int y, Cell& cell, const MaterialDef& m, int dy, int firstDir, int& side) {
         for (int k = 0; k < 2; ++k) {
@@ -242,11 +258,103 @@ struct ChunkUpdater {
         return nullptr;
     }
 
-    void movePowder(int x, int y, Cell& cell, const MaterialDef& m) {
-        if (moveVertical(x, y, cell, m, 1)) return;
+    // A falling cell can be stopped by a cell that has not had its turn yet
+    // this tick: at a chunk border the chunk above is often updated before
+    // the one below. That is not a landing. Treating it as one would reset
+    // the cell's speed and send it sideways, and streams would bunch up in
+    // mid-air along chunk borders. Instead the cell keeps its speed, stays
+    // awake and is flagged, and so is everything stacked up behind it. The
+    // cell in front pulls them along the moment it moves (releaseWaiting).
+    bool waitsOnPendingCell(int x, int y, Cell& cell, int dy) {
+        const Cell* ahead = at(x, y + dy);
+        if (!ahead || !isLoose(*ahead)) return false;
+        if (!(ahead->flags & kFlagWaiting) && !willBeScanned(x, y + dy)) return false;
+        if (cell.vy == 0) cell.vy = 1;
+        cell.flags |= kFlagWaiting;
+        wake(x, y);
+        return true;
+    }
+
+    // (x, y) has just been vacated by a falling cell. Cells stacked above it
+    // that were waiting for exactly this get to fall now, in the same tick,
+    // even if they belong to the chunk above, which already had its turn.
+    void releaseWaiting(int x, int y) {
+        if (releasing) return;
+        releasing = true;
+        for (int i = 1; i <= kMaxPull; ++i) {
+            Cell* above = at(x, y - i);
+            if (!above || !(above->flags & kFlagWaiting)) break;
+            above->flags &= static_cast<uint8_t>(~kFlagWaiting);
+            const MaterialDef& m = mats[above->material];
+            bool moved = false;
+            if (m.phase == Phase::Powder) moved = movePowder(x, y - i, *above, m);
+            else if (m.phase == Phase::Liquid) moved = moveFluid(x, y - i, *above, m, 1);
+            if (!moved) break;
+        }
+        releasing = false;
+    }
+
+    bool movePowder(int x, int y, Cell& cell, const MaterialDef& m) {
+        int ny = y, side = 0;
+        bool congested = false;
+        if (Cell* moved = moveVertical(x, y, cell, m, 1, &ny, &congested)) {
+            // Held up by slower grains in front: some of the crowd spills
+            // sideways, so a stream that pours faster than a pile can take
+            // it widens out instead of backing up into a hanging column.
+            if (congested && rng.coin()) moveDiagonal(x, ny, *moved, m, 1, rng.coin() ? 1 : -1, side);
+            releaseWaiting(x, y);
+            return true;
+        }
+        if (waitsOnPendingCell(x, y, cell, 1)) return false;
+
+        if (congested) {
+            // Stuck behind moving grains: spill sideways or try again next tick.
+            if (moveDiagonal(x, y, cell, m, 1, rng.coin() ? 1 : -1, side)) {
+                releaseWaiting(x, y);
+                return true;
+            }
+            wake(x, y);
+            return false;
+        }
+
+        // Landed.
         cell.vy = 0;
-        int side = 0;
-        moveDiagonal(x, y, cell, m, 1, rng.coin() ? 1 : -1, side);
+        Cell* cur = moveDiagonal(x, y, cell, m, 1, rng.coin() ? 1 : -1, side);
+        if (!cur) return false;
+
+        // Once a grain is rolling it keeps going down the slope for a few
+        // cells in the same tick. One step per tick would let a slope carry
+        // away far less than a stream pours onto it, and the pile under a
+        // steady pour would grow into a spike instead of a cone.
+        int cx = x + side, cy = y + 1;
+        for (int step = 0; step < kRollSteps; ++step) {
+            Cell* below = at(cx, cy + 1);
+            if (canEnter(m, below, 1)) {
+                bool intoMatter = below->material != 0;
+                std::swap(*cur, *below);
+                cur = below;
+                ++cy;
+                if (intoMatter) break;
+                continue;
+            }
+            Cell* next = at(cx + side, cy + 1);
+            if (!canEnter(m, next, 1)) break;
+            bool intoMatter = next->material != 0;
+            std::swap(*cur, *next);
+            cur = next;
+            cx += side;
+            ++cy;
+            if (intoMatter) break;
+        }
+        if (cx != x + side || cy != y + 1) {
+            settle(*cur, cx, cy);
+            collidersDirty(x + side, y + 1);
+            collidersDirty(cx, cy);
+            wake(x + side, y + 1);
+            wake(cx, cy);
+        }
+        releaseWaiting(x, y);
+        return true;
     }
 
     // Liquids (dy = +1) and gases (dy = -1) share one rule set, mirrored.
@@ -255,7 +363,7 @@ struct ChunkUpdater {
     // travelled, its magnitude how much push it has left. That push is spent
     // as drift while falling (water leaving a ledge arcs outward) and as the
     // slide budget once it has landed (see slideSideways).
-    void moveFluid(int x, int y, Cell& cell, const MaterialDef& m, int dy) {
+    bool moveFluid(int x, int y, Cell& cell, const MaterialDef& m, int dy) {
         int dir = rng.coin() ? 1 : -1;
         // Gas wanders a little instead of rising in straight lines.
         bool diagonalFirst = dy < 0 && rng.chance(64);
@@ -263,18 +371,21 @@ struct ChunkUpdater {
         if (diagonalFirst) {
             if (Cell* moved = moveDiagonal(x, y, cell, m, dy, dir, side)) {
                 rolledTo(*moved, side);
-                return;
+                return true;
             }
         }
         int cy = y;
         if (Cell* moved = moveVertical(x, y, cell, m, dy, &cy)) {
             drift(x, cy, *moved, m);
-            return;
+            if (dy > 0) releaseWaiting(x, y);
+            return true;
         }
+        if (dy > 0 && waitsOnPendingCell(x, y, cell, dy)) return false;
         if (!diagonalFirst) {
             if (Cell* moved = moveDiagonal(x, y, cell, m, dy, dir, side)) {
                 rolledTo(*moved, side);
-                return;
+                if (dy > 0) releaseWaiting(x, y);
+                return true;
             }
         }
 
@@ -284,7 +395,7 @@ struct ChunkUpdater {
             cell.vx = static_cast<int8_t>(sign * kSlideBudget);
             cell.vy = 0;
         }
-        slideSideways(x, y, cell, m, dy, dir);
+        return slideSideways(x, y, cell, m, dy, dir);
     }
 
     // After a diagonal step the cell keeps heading that way.
@@ -324,7 +435,7 @@ struct ChunkUpdater {
     //   - it is under pressure (more of the fluid is stacked on it), or
     //   - it still has slide budget left from its last fall. vx holds that
     //     budget: sign = direction, magnitude = slides remaining.
-    void slideSideways(int x, int y, Cell& cell, const MaterialDef& m, int dy, int randomDir) {
+    bool slideSideways(int x, int y, Cell& cell, const MaterialDef& m, int dy, int randomDir) {
         int preferred = cell.vx > 0 ? 1 : (cell.vx < 0 ? -1 : randomDir);
         int budget = std::abs(static_cast<int>(cell.vx));
 
@@ -364,8 +475,10 @@ struct ChunkUpdater {
             settle(*target, x + sx * reach, y);
             wake(x, y, kFluidWakePad);
             wake(x + sx * reach, y, kFluidWakePad);
-            return;
+            if (dy > 0) releaseWaiting(x, y);
+            return true;
         }
+        return false;
     }
 
     // --- One cell --------------------------------------------------------------
@@ -483,6 +596,7 @@ struct ChunkUpdater {
                     wake(x, y);
                     continue;
                 }
+                cell.flags &= static_cast<uint8_t>(~kFlagWaiting);
                 scanX = x;
                 scanY = y;
                 updateCell(x, y, cell);

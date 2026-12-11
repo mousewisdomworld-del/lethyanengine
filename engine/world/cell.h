@@ -15,6 +15,9 @@ enum CellFlags : uint8_t {
     // Set on a cell that moved to a spot the scan has not reached yet this
     // tick, so it is not updated twice. Cleared when the scan gets there.
     kFlagMoved = 0x01,
+    // Set on a falling cell that could not move because the cell in its way
+    // had not finished moving yet. Whoever clears the way pulls it along.
+    kFlagWaiting = 0x02,
     kFlagBurning = 0x04,
     // The cell belongs to a rigid body. It never moves on its own; if the
     // simulation turns it into something else the flag is dropped and the

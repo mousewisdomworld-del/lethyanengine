@@ -17,7 +17,7 @@ bool deposit(World& world, int x, int y, const Particle& p) {
     Cell* target = world.cellPtr(x, y);
     if (!target || target->material != 0) return false;
     Cell cell = p.cell;
-    cell.flags &= static_cast<uint8_t>(~(kFlagRigid | kFlagMoved));
+    cell.flags &= static_cast<uint8_t>(~(kFlagRigid | kFlagMoved | kFlagWaiting));
     cell.vx = 0;
     cell.vy = 0;
     return world.setCell(x, y, cell);

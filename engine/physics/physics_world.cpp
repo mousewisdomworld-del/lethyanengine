@@ -56,6 +56,32 @@ bool PhysicsWorld::awake(const PixelBody& body) const {
     return b2Body_IsAwake(body.id);
 }
 
+Vec2 PhysicsWorld::velocity(const PixelBody& body) const {
+    b2Vec2 v = b2Body_GetLinearVelocity(body.id);
+    return Vec2{v.x, v.y};
+}
+
+float PhysicsWorld::mass(const PixelBody& body) const {
+    return b2Body_GetMass(body.id);
+}
+
+PixelBody* PhysicsWorld::bodyAt(int x, int y) {
+    const Cell* cell = world_.cellPtr(x, y);
+    if (!cell || !cell->rigid()) return nullptr;
+    for (auto& body : bodies_) {
+        const RectI& b = body->stampBounds;
+        if (!body->stamped || x < b.x0 || x > b.x1 || y < b.y0 || y > b.y1) continue;
+        for (const PixelBody::Stamp& s : body->stamps) {
+            if (s.x == x && s.y == y) return body.get();
+        }
+    }
+    return nullptr;
+}
+
+void PhysicsWorld::applyImpulse(PixelBody& body, Vec2 impulse, Vec2 point) {
+    b2Body_ApplyLinearImpulse(body.id, b2Vec2{impulse.x, impulse.y}, toPos(point.x, point.y), true);
+}
+
 // ---------------------------------------------------------------------------
 // Creation
 // ---------------------------------------------------------------------------
@@ -183,6 +209,35 @@ void PhysicsWorld::unstamp(PixelBody& body) {
     body.stamped = false;
 }
 
+// Moves (x, y), an empty cell resting on a surface, up to `steps` cells in
+// direction dir along that surface, following it up or down by one cell at
+// a time. Returns how far it got.
+int PhysicsWorld::walkAlongSurface(int& x, int& y, int dir, int steps) const {
+    int walked = 0;
+    for (; walked < steps; ++walked) {
+        int nx = x + dir, ny = y;
+        const Cell* next = world_.cellPtr(nx, ny);
+        if (!next) break;
+        if (next->material != 0) {
+            // The surface rises here: step up onto it if there is room.
+            const Cell* above = world_.cellPtr(nx, ny - 1);
+            if (!above || above->material != 0) break;
+            --ny;
+        } else {
+            const Cell* below = world_.cellPtr(nx, ny + 1);
+            if (below && below->material == 0) {
+                // The surface drops: follow it down one cell, or stop at an edge.
+                const Cell* floor = world_.cellPtr(nx, ny + 2);
+                if (!floor || floor->material == 0) break;
+                ++ny;
+            }
+        }
+        x = nx;
+        y = ny;
+    }
+    return walked;
+}
+
 // Writes the body into the grid at its current transform. Grid cells are
 // mapped back into the bitmap (not the other way round) so a rotated body
 // has no holes. Loose material in the way is moved aside.
@@ -270,9 +325,21 @@ void PhysicsWorld::stamp(PixelBody& body) {
         if (result != Dig::Found) {
             // No room nearby right now: let it keep looking as a particle.
             particles_.spawn(x + 0.5f, y + 0.5f, 0.0f, 0.0f, d.cell, dir);
-        } else if (speed > kSplashSpeed) {
-            particles_.spawn(x + 0.5f, y + 0.5f, vx * 0.3f + dir * rng.range(0.0f, 40.0f),
-                             -0.3f * speed - rng.range(10.0f, 50.0f), d.cell, dir);
+            continue;
+        }
+        // Everything pushed out on one side surfaces in the same column.
+        // Spread it outward along the surface so it comes up as a swell,
+        // not a one-pixel spike.
+        bool splash = speed > kSplashSpeed;
+        int spread = static_cast<int>(rng.range(splash ? 12u : 7u));
+        int walked = walkAlongSurface(x, y, dir, spread);
+        if (splash) {
+            // A crown: drops that leave further out fly flatter and further,
+            // each with its own speed.
+            float reach = static_cast<float>(walked) / 12.0f;
+            float up = speed * rng.range(0.15f, 0.55f) * (1.0f - 0.5f * reach) + rng.range(10.0f, 40.0f);
+            float out = speed * rng.range(0.05f, 0.35f) * (0.4f + reach) + rng.range(0.0f, 30.0f);
+            particles_.spawn(x + 0.5f, y + 0.5f, dir * out + vx * 0.15f, -up, d.cell, dir);
         } else {
             world_.setCell(x, y, d.cell);
         }
