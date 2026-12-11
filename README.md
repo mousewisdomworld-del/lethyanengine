@@ -20,6 +20,7 @@ This produces:
 - `lethyan_game` – the game demo: a rider and a horse in a camp built out of simulated pixels
 - `lethyan_sandbox` – the interactive sandbox for painting materials
 - `lethyan_tests`, `lethyan_game_tests` – headless behaviour tests (`ctest --test-dir build`, or run them directly)
+- `lethyan_building_catalog` – renders the city building catalog to `catalog/ordaran.png` and `catalog/levencord.png` (not part of the game)
 
 Both windowed programs have their materials built in, so each executable runs
 on its own. For the sandbox, a `data/materials.ini` next to it takes
@@ -30,21 +31,38 @@ Prebuilt Windows executables are in `demo/`: `LethyanGameDemo.exe` and
 
 Options: `-DLETHYAN_BUILD_GAME=OFF` and `-DLETHYAN_BUILD_APP=OFF` skip the game
 and the sandbox (and SDL3, if both are off), `-DLETHYAN_BUILD_TESTS=OFF` skips
-the tests. On Linux, SDL3 needs the usual X11 or Wayland development packages;
+the tests, `-DLETHYAN_BUILD_CATALOG=OFF` skips the catalog tool. On Linux, SDL3 needs the usual X11 or Wayland development packages;
 an installed SDL3 is used if CMake finds one.
 
 ## Game demo
 
-A small side-view camp at dusk. The hall, the campfire, the brazier, the flag
-and every prop are made of engine cells, so they are part of the simulation:
-the vial's water runs down the thatch, dousing the campfire raises steam and
-dims its light, and barrels, crates, the chest, the bench and the archery
-target are rigid bodies that can be knocked about.
+The world runs 16384 cells from end to end, after the sketch of it: the sea
+and the port of Ordaran on the left (west), a plain and a valley, Mount Miyr
+in the middle with snow on its rocky summit, a long eastern plain, and the
+limestone terraces of Levencord stepping up to the mountains on the right.
+The cities themselves are not built yet (see the building catalog below);
+this is the land. Only a band of chunks around the ground is created; below
+it the world is solid rock. Every slope can be walked and ridden. From the
+camp to Ordaran's harbour takes about 70 seconds at a gallop, 2.6 minutes
+running and 4.7 minutes walking.
+
+The rider starts in a camp at the east end of the world, on a shelf above
+Levencord's top terrace, with the hall at the camp's far end (a building
+the rider cannot pass closes off the ground it stands on, so it is kept off
+the road). The hall, the campfire, the brazier, the flag and every prop are
+made of engine cells, so they are part of the simulation. Nothing wooden is
+static terrain: the hall (frame, roof, banner and far wall together) and the
+flag on its wooden foot are rigid bodies like the barrels, crates, chest,
+bench and archery target. They stand while they are supported and tip over
+when they are not, burn, and break apart when damaged. The far wall of the
+hall and its windows are real cells that the rider, arrows and vials pass in
+front of.
 
 They are also solid. The rider and the horse collide with the hall's walls,
 the brazier and every prop, and can stand on them; walking into a loose prop
-leans on it and shoves it along. The chest is the one exception: it can be
-walked through. The hall has no way in: burn or blow a hole in it.
+leans on it and shoves it along, with no more force than a person (or a
+horse) has, so the hall does not move. The chest is the one exception: it can
+be walked through. The hall has no way in: burn or blow a hole in it.
 
 | Input | Action |
 | --- | --- |
@@ -58,14 +76,16 @@ walked through. The hall has no way in: burn or blow a hole in it.
 | `R` | Start over |
 | `Esc` | Quit |
 
-**Inventory.** Like Minecraft's: nine hotbar slots along the bottom of the
-screen, see-through while you play, and three rows of storage that show when
-the inventory is open (`I`). With it open, hover over an item for a short
-description, and drag items between slots. Dropping arrows on the bow loads
-that kind of arrow into it (the stack stays where it was); the bow's slot shows
-which kind is loaded and how many are left. The rider starts with a sword, a
-bow and a water vial on the hotbar, and regular, fire and bomb arrows in
-storage. Vials never run out; arrows do.
+**Inventory.** A hotbar of nine slots along the bottom of the screen,
+see-through while you play. `I` opens it: it turns solid, hovering over an
+item shows a short description, and items can be dragged between slots. The
+bow has an arrow slot of its own, shown above it while the inventory is open:
+dropping a stack of arrows on the bow (or on that slot) moves the stack into
+the bow, which frees the hotbar slot it came from, and the bow shoots whatever
+is in it. Arrows of another kind already in the bow come out to where the new
+ones were. The bow's hotbar slot shows the kind and count it holds. The rider
+starts with a sword, a bow holding 32 arrows, a water vial, 12 fire arrows and
+6 bomb arrows. Vials never run out; arrows do.
 
 - **Rider and horse** are animated procedurally (`game/rig.cpp`): no sprites or
   stored frames. Limbs are placed each tick by two-bone inverse kinematics
@@ -88,6 +108,15 @@ storage. Vials never run out; arrows do.
 The game draws a 480x270 picture on the CPU (`Game::render`) and the window
 scales it up by a whole number; `Game` itself has no window or graphics
 dependency, which is what lets `lethyan_game_tests` drive it without a display.
+
+## Building catalog
+
+`lethyan_building_catalog` draws the buildings planned for the two cities
+(`game/buildings.cpp`) cell by cell, the way the game will draw them, and
+writes `catalog/ordaran.png` and `catalog/levencord.png`, with the rider beside
+each for scale. They are for review and are not placed in the world yet. In
+the game, their stone will be terrain and their timber and planks rigid
+bodies.
 
 ## Sandbox controls
 
@@ -194,8 +223,11 @@ engine/
   app/         the sandbox and its starting scene
   engine.h     Engine: owns and steps everything
 game/          the game demo: Game (rules), rig (procedural animation),
-               scene (the camp), inventory and hud (items, hotbar, font),
+               terrain (the world), scene (the camp), inventory and hud
+               (items, hotbar, font), buildings (the city catalog),
                canvas (software drawing), main (window)
+tools/         building_catalog (renders the catalog) and a small PNG writer
+catalog/       the rendered building catalog
 data/          materials.ini
 demo/          prebuilt Windows executables
 tests/         headless tests for the engine and for the game

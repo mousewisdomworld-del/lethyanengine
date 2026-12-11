@@ -104,8 +104,10 @@ HorseFrame frameOf(const HorseState& h) {
     fr.pitch = fr.moving * fr.gait.gallop * 1.4f * std::cos(kTau * p);
     float breath = (1.0f - fr.moving) * 0.35f * std::sin(h.time * 1.7f);
     float baseY = h.y - 17.0f + fr.bob - breath;
-    fr.chest = Vec2{h.x + 8.0f * f, baseY - fr.pitch};
-    fr.haunch = Vec2{h.x - 8.0f * f, baseY - 0.5f + fr.pitch};
+    // On a slope the chest and haunch follow the ground under them.
+    float tilt = std::clamp(h.slope, -0.8f, 0.8f) * 8.0f * f;
+    fr.chest = Vec2{h.x + 8.0f * f, baseY - fr.pitch + tilt};
+    fr.haunch = Vec2{h.x - 8.0f * f, baseY - 0.5f + fr.pitch - tilt};
     fr.backY = baseY - 4.5f;
 
     float nod = fr.moving * fr.gait.walk * 1.0f * std::sin(2.0f * kTau * p + 1.0f);

@@ -39,9 +39,9 @@ Inventory::Inventory() {
     slots_[0] = Slot{Item::Sword, 1};
     slots_[1] = Slot{Item::Bow, 1};
     slots_[2] = Slot{Item::Vial, 1};
-    slots_[9] = Slot{Item::Arrow, 32};
-    slots_[10] = Slot{Item::FireArrow, 12};
-    slots_[11] = Slot{Item::BombArrow, 6};
+    slots_[3] = Slot{Item::FireArrow, 12};
+    slots_[4] = Slot{Item::BombArrow, 6};
+    quiver_ = Slot{Item::Arrow, 32};
 }
 
 void Inventory::select(int index) {
@@ -52,63 +52,91 @@ void Inventory::scroll(int steps) {
     selected_ = ((selected_ + steps) % kHotbar + kHotbar) % kHotbar;
 }
 
+int Inventory::bowSlot() const {
+    for (int i = 0; i < kSize; ++i) {
+        if (slots_[static_cast<size_t>(i)].item == Item::Bow) return i;
+    }
+    return drag_.item == Item::Bow ? dragFrom_ : -1;
+}
+
 int Inventory::count(Item item) const {
     int n = 0;
     for (const Slot& s : slots_) n += s.item == item ? s.count : 0;
+    if (quiver_.item == item) n += quiver_.count;
     if (drag_.item == item) n += drag_.count;
     return n;
 }
 
-bool Inventory::takeOne(Item item) {
-    // Take from the smallest stack first, so stacks empty out one at a time.
-    Slot* best = nullptr;
-    for (Slot& s : slots_) {
-        if (s.item == item && s.count > 0 && (!best || s.count < best->count)) best = &s;
-    }
-    if (!best) return false;
-    if (--best->count == 0) *best = Slot{};
-    return true;
+Item Inventory::takeArrow() {
+    Item kind = quiver_.item;
+    if (kind == Item::None) return kind;
+    if (--quiver_.count <= 0) quiver_ = Slot{};
+    return kind;
 }
 
 void Inventory::beginDrag(int index) {
-    if (dragging() || index < 0 || index >= kSize || slots_[static_cast<size_t>(index)].empty()) return;
-    drag_ = slots_[static_cast<size_t>(index)];
-    slots_[static_cast<size_t>(index)] = Slot{};
+    if (dragging() || index < 0 || index > kQuiver || slot(index).empty()) return;
+    drag_ = slot(index);
+    slot(index) = Slot{};
     dragFrom_ = index;
 }
 
 void Inventory::drop(int target) {
     if (!dragging()) return;
     Slot held = drag_;
-    const size_t from = static_cast<size_t>(dragFrom_);
+    const int from = dragFrom_;
     drag_ = Slot{};
     dragFrom_ = -1;
 
     // The slot it came from is empty for as long as the drag lasts, so
     // anything can always go back there.
-    if (target < 0 || target >= kSize || static_cast<size_t>(target) == from) {
-        slots_[from] = held;
+    auto back = [&](const Slot& s) {
+        if (s.empty()) return;
+        Slot& origin = slot(from);
+        if (origin.empty()) origin = s;
+        else if (origin.item == s.item) origin.count += s.count;
+    };
+    auto stackOnto = [&](Slot& onto) {  // same kind: fill up the stack, the rest goes back
+        int moved = std::min(maxStack(held.item) - onto.count, held.count);
+        onto.count += moved;
+        held.count -= moved;
+        back(held);
+    };
+
+    if (target < 0 || target > kQuiver || target == from) {
+        back(held);
+        return;
+    }
+    // Into the bow: dropped on the bow itself or on its quiver.
+    if (target == kQuiver || slot(target).item == Item::Bow) {
+        if (!isArrow(held.item) || from == kQuiver) {
+            back(held);
+        } else if (quiver_.empty()) {
+            quiver_ = held;
+        } else if (quiver_.item == held.item) {
+            stackOnto(quiver_);
+        } else {
+            std::swap(quiver_, held);  // the arrows that were in the bow go where these came from
+            back(held);
+        }
         return;
     }
     Slot& onto = slots_[static_cast<size_t>(target)];
-    if (onto.item == Item::Bow && isArrow(held.item)) {
-        bowArrow_ = held.item;  // load the bow; the arrows themselves stay put
-        slots_[from] = held;
-        return;
-    }
     if (onto.empty()) {
         onto = held;
         return;
     }
     if (onto.item == held.item && maxStack(held.item) > 1) {
-        int moved = std::min(maxStack(held.item) - onto.count, held.count);
-        onto.count += moved;
-        held.count -= moved;
-        if (held.count > 0) slots_[from] = held;
+        stackOnto(onto);
+        return;
+    }
+    // Swap, unless that would put something other than arrows in the quiver.
+    if (from == kQuiver && !isArrow(onto.item)) {
+        back(held);
         return;
     }
     std::swap(onto, held);
-    slots_[from] = held;
+    back(held);
 }
 
 }  // namespace game

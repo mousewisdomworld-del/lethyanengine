@@ -66,10 +66,12 @@ private:
         bool grounded = true;
         float drawY = 0;         // y smoothed for drawing, so small steps do not jitter
     };
-    // The space a body takes up: columns x-halfWidth..x+halfWidth, rows
-    // y-height..y-1 above its ground point.
+    // The space a body takes up above its ground point: legs (columns
+    // x-footHalfWidth..x+footHalfWidth, the bottom footHeight rows) under
+    // a wider body (x-halfWidth..x+halfWidth, up to `height` rows). Narrow
+    // legs let it stand on a slope without hovering on its downhill corner.
     struct Box {
-        int halfWidth, height;
+        int halfWidth, height, footHalfWidth, footHeight;
     };
     struct Vial {
         float x, y, vx, vy;
@@ -97,6 +99,8 @@ private:
     void refreshChestCells();
     bool inChest(int x, int y) const;
     bool solidAt(int x, int y) const;
+    // The far walls of buildings: cells that everything in the game passes in front of.
+    bool backing(lethyan::MaterialId m) const { return m == wallPlank_ || m == lamplight_; }
     bool boxFree(float x, float y, Box box) const;
     // First solid cell of a rigid body inside the box, for pushing it.
     lethyan::PixelBody* bodyInBox(float x, float y, Box box, Vec2& contact);
@@ -161,7 +165,7 @@ private:
     std::vector<const lethyan::PixelBody*> struck_;  // bodies already hit by this swing
 
     // Horse animation state.
-    float horsePhase_ = 0, horseGait_ = 0, horseIdle_ = 0, headDip_ = 0, horseAir_ = 0;
+    float horsePhase_ = 0, horseGait_ = 0, horseIdle_ = 0, headDip_ = 0, horseAir_ = 0, horseSlope_ = 0;
 
     Inventory inventory_;
     bool inventoryOpen_ = false;
@@ -174,10 +178,11 @@ private:
     int arrowsShot_ = 0, explosions_ = 0;
     std::vector<Flash> flashes_;
     std::vector<uint32_t> chestCells_;  // sorted y * kWorldW + x
-    float camX_ = 0;
+    float camX_ = 0, camY_ = 0;
     float lookAhead_ = 0;
 
     lethyan::MaterialId water_, glass_, flame_, smoke_, grass_, chaff_, ash_, clothRed_, clothCream_, clothBlue_;
+    lethyan::MaterialId wallPlank_, lamplight_;
     // How solidly each material is drawn, 0..255. Gases are see-through.
     std::vector<uint8_t> opacity_;
 };

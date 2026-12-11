@@ -59,6 +59,11 @@ void press(Game& game, const Input& once) {
     game.update(once);
 }
 
+// Camp x to world x.
+float C(float campX) {
+    return static_cast<float>(kCampX) + campX;
+}
+
 // Holds a direction until x passes targetX, jumping whenever the way is
 // blocked (the brazier, a log, a barrel), the way a player would.
 void travel(Game& game, int dir, float targetX, int maxTicks, bool run = false) {
@@ -110,14 +115,14 @@ void shootAt(Game& game, float worldX, float worldY, int ticks = 40) {
 // Drags whatever is in one inventory slot onto another with the pointer.
 void dragSlot(Game& game, int from, int to) {
     int x = 0, y = 0;
-    hud::slotOrigin(from, x, y);
+    hud::slotOrigin(game.inventory(), from, x, y);
     Input press;
     press.pointerInView = true;
     press.pointerX = x + 10.0f;
     press.pointerY = y + 10.0f;
     press.pointerPressed = press.use = press.useHeld = true;
     game.update(press);
-    hud::slotOrigin(to, x, y);
+    hud::slotOrigin(game.inventory(), to, x, y);
     Input release;
     release.pointerInView = true;
     release.pointerX = x + 10.0f;
@@ -136,10 +141,13 @@ void mountUp(Game& game) {
     run(game, 40);
 }
 
+// The camp and a margin around it, where everything in these tests happens.
+constexpr int kAreaX0 = kCampX - 300, kAreaX1 = kCampX + kCampW + 300, kAreaY0 = kCampY - 200, kAreaY1 = kCampY + 420;
+
 int countBurning(Game& game) {
     int n = 0;
-    for (int y = 0; y < kWorldH; ++y) {
-        for (int x = 0; x < kWorldW; ++x) {
+    for (int y = kAreaY0; y < kAreaY1; ++y) {
+        for (int x = kAreaX0; x < kAreaX1; ++x) {
             const Cell* c = game.engine().world().cellPtr(x, y);
             if (c && c->burning()) ++n;
         }
@@ -150,8 +158,8 @@ int countBurning(Game& game) {
 int countCells(Game& game, const char* name, bool includeParticles = true) {
     MaterialId m = game.engine().materials().find(name);
     int n = 0;
-    for (int y = 0; y < kWorldH; ++y) {
-        for (int x = 0; x < kWorldW; ++x) {
+    for (int y = kAreaY0; y < kAreaY1; ++y) {
+        for (int x = kAreaX0; x < kAreaX1; ++x) {
             const Cell* c = game.engine().world().cellPtr(x, y);
             if (c && c->material == m) ++n;
         }
@@ -199,34 +207,34 @@ void testMountAndDismount() {
 }
 
 void testHallWallsBlockTheRider() {
-    // The hall spans x = 262..457. Its end wall stops the rider, on foot
-    // and on horseback, however long they keep going and jumping.
+    // The hall spans camp x = 1022..1217. Its end wall stops the rider, on
+    // foot and on horseback, however long they keep going and jumping.
     for (bool riding : {false, true}) {
         Game game(materials());
         if (riding) mountUp(game);
         CHECK(game.mounted() == riding);
-        travel(game, -1, 200.0f, 900, true);
+        travel(game, 1, C(1300.0f), 900, true);
         float x = game.playerPosition().x;
-        CHECK(x > 457.0f);
-        CHECK(x < 480.0f);  // and it did get all the way to the wall
+        CHECK(x < C(1022.0f));
+        CHECK(x > C(990.0f));  // and it did get all the way to the wall
     }
 }
 
 void testChestIsPassable() {
     // The chest (x = 693..711) is the one prop the rider walks through.
     Game game(materials());
-    travel(game, 1, 690.0f, 600);
+    travel(game, 1, C(690.0f), 600);
     float lowest = 1e9f, highest = -1e9f;
     Input right;
     right.right = true;
-    for (int i = 0; i < 80 && game.playerPosition().x < 716.0f; ++i) {
+    for (int i = 0; i < 80 && game.playerPosition().x < C(716.0f); ++i) {
         game.update(right);
         lowest = std::min(lowest, game.playerPosition().y);
         highest = std::max(highest, game.playerPosition().y);
     }
-    CHECK(game.playerPosition().x >= 716.0f);
-    CHECK(lowest >= kGroundY - 1.0f);  // walked straight through, not over
-    CHECK(highest <= kGroundY + 1.0f);
+    CHECK(game.playerPosition().x >= C(716.0f));
+    CHECK(lowest >= kCampGroundY - 1.0f);  // walked straight through, not over
+    CHECK(highest <= kCampGroundY + 1.0f);
 
     // A barrel is not: walking on leans on it and shoves it along, but the
     // rider never ends up inside it.
@@ -235,7 +243,7 @@ void testChestIsPassable() {
         float nearest = 1e9f;
         for (const auto& body : game.engine().physics().bodies()) {
             float bx = game.engine().physics().position(*body).x;
-            if (bx > 725.0f && bx < 800.0f) nearest = std::min(nearest, bx);
+            if (bx > C(725.0f) && bx < C(800.0f)) nearest = std::min(nearest, bx);
         }
         CHECK(nearest > game.playerPosition().x + 6.0f);  // half a barrel plus half the rider
     }
@@ -248,7 +256,7 @@ void testJumping() {
     Input right;
     right.right = true;
     run(game, 200, right);
-    CHECK(game.playerPosition().x < 646.0f);
+    CHECK(game.playerPosition().x < C(646.0f));
 
     // A jump goes well over head height, and clears it.
     float ground = game.playerPosition().y, top = ground;
@@ -260,7 +268,7 @@ void testJumping() {
         top = std::min(top, game.playerPosition().y);
     }
     CHECK(ground - top > 22.0f);
-    CHECK(game.playerPosition().x > 655.0f);
+    CHECK(game.playerPosition().x > C(655.0f));
     CHECK(game.playerOnGround());
 
     // The horse jumps too when ridden.
@@ -297,6 +305,11 @@ void testInventoryDragAndDrop() {
     Inventory& inv = game.inventory();
     Input toggle;
     toggle.inventory = true;
+    const int quiver = Inventory::kQuiver;
+
+    // The bow starts with regular arrows in it; fire and bomb arrows are on the hotbar.
+    CHECK(inv.bowArrow() == Item::Arrow && inv.quiver().count == 32);
+    CHECK(inv.slot(3).item == Item::FireArrow && inv.slot(4).item == Item::BombArrow);
 
     // Closed, clicking the slots does nothing.
     dragSlot(game, 0, 5);
@@ -304,23 +317,34 @@ void testInventoryDragAndDrop() {
 
     press(game, toggle);
     CHECK(game.inventoryOpen());
-    // Fire arrows (slot 10) dropped on the bow (slot 1) load it, and stay put.
-    CHECK(inv.bowArrow() == Item::Arrow);
-    dragSlot(game, 10, 1);
-    CHECK(inv.bowArrow() == Item::FireArrow);
-    CHECK(inv.slot(10).item == Item::FireArrow);
+    // Fire arrows dropped on the bow go into it; the arrows that were in it
+    // come out to where the fire arrows were.
+    dragSlot(game, 3, 1);
+    CHECK(inv.bowArrow() == Item::FireArrow && inv.quiver().count == 12);
+    CHECK(inv.slot(3).item == Item::Arrow && inv.slot(3).count == 32);
     CHECK(inv.slot(1).item == Item::Bow);
-    // Onto an empty slot: it moves.
-    dragSlot(game, 9, 5);
-    CHECK(inv.slot(9).empty());
-    CHECK(inv.slot(5).item == Item::Arrow && inv.slot(5).count == 32);
-    // Onto another item: they swap.
+    // Dropped on the quiver slot itself: the same.
+    dragSlot(game, 3, quiver);
+    CHECK(inv.bowArrow() == Item::Arrow);
+    CHECK(inv.slot(3).item == Item::FireArrow);
+    // Out of the bow onto an empty slot, and back in, which frees the slot.
+    dragSlot(game, quiver, 6);
+    CHECK(inv.quiver().empty());
+    CHECK(inv.slot(6).item == Item::Arrow && inv.slot(6).count == 32);
+    dragSlot(game, 6, 1);
+    CHECK(inv.bowArrow() == Item::Arrow && inv.quiver().count == 32);
+    CHECK(inv.slot(6).empty());
+    // Arrows cannot be swapped out of the quiver for something that is not arrows.
+    dragSlot(game, quiver, 2);
+    CHECK(inv.bowArrow() == Item::Arrow);
+    CHECK(inv.slot(2).item == Item::Vial);
+    // Two items swap.
     dragSlot(game, 0, 2);
     CHECK(inv.slot(0).item == Item::Vial);
     CHECK(inv.slot(2).item == Item::Sword);
     // Dropped outside the slots: it goes back.
     int x = 0, y = 0;
-    hud::slotOrigin(11, x, y);
+    hud::slotOrigin(inv, 4, x, y);
     Input grab;
     grab.pointerInView = true;
     grab.pointerX = x + 10.0f;
@@ -335,14 +359,20 @@ void testInventoryDragAndDrop() {
     letGo.pointerReleased = true;
     press(game, letGo);
     CHECK(!inv.dragging());
-    CHECK(inv.slot(11).item == Item::BombArrow && inv.slot(11).count == 6);
+    CHECK(inv.slot(4).item == Item::BombArrow && inv.slot(4).count == 6);
 
     // Clicking in the open inventory does not swing the sword.
     selectItem(game, Item::Sword);
-    Input click = pointerAt(game, game.playerPosition().x + 50.0f, kGroundY - 10.0f);
+    Input click = pointerAt(game, game.playerPosition().x + 50.0f, kCampGroundY - 10.0f);
     click.use = click.pointerPressed = click.useHeld = true;
     press(game, click);
     Canvas frame(Game::kViewW, Game::kViewH);
+    hud::slotOrigin(inv, quiver, x, y);
+    Input hover;
+    hover.pointerInView = true;
+    hover.pointerX = x + 10.0f;
+    hover.pointerY = y + 10.0f;
+    press(game, hover);
     game.render(frame);  // with the inventory open and a tooltip up
     press(game, toggle);
     CHECK(!game.inventoryOpen());
@@ -354,7 +384,7 @@ void testVialBreaksOnHardGround() {
     selectItem(game, Item::Vial);
     int waterBefore = countCells(game, "water"), glassBefore = countCells(game, "glass");
 
-    Input toss = pointerAt(game, game.playerPosition().x - 70.0f, static_cast<float>(kGroundY - 2));
+    Input toss = pointerAt(game, game.playerPosition().x - 70.0f, static_cast<float>(kCampGroundY - 2));
     toss.use = true;
     press(game, toss);
     run(game, 20);
@@ -372,7 +402,7 @@ void testVialBreaksOnProps() {
     run(game, 30);
     selectItem(game, Item::Vial);
     // The chest is a rigid body standing at x = 702.
-    Input toss = pointerAt(game, 702.0f, static_cast<float>(kGroundY - 6));
+    Input toss = pointerAt(game, C(702.0f), static_cast<float>(kCampGroundY - 6));
     toss.use = true;
     press(game, toss);
     run(game, 150);
@@ -386,7 +416,7 @@ void testVialSurvivesWater() {
     // Dig a pond into the ground to the left of the rider and fill it.
     World& world = game.engine().world();
     MaterialId water = materials().find("water");
-    const int x0 = 480, x1 = 540, top = kGroundY, bottom = kGroundY + 30;
+    const int x0 = kCampX + 480, x1 = kCampX + 540, top = kCampGroundY, bottom = kCampGroundY + 30;
     for (int y = top - 6; y <= bottom; ++y) {
         for (int x = x0; x <= x1; ++x) world.setCell(x, y, Cell{});
     }
@@ -395,7 +425,7 @@ void testVialSurvivesWater() {
     }
     run(game, 60);
 
-    Input toss = pointerAt(game, 510.0f, static_cast<float>(top + 4));
+    Input toss = pointerAt(game, C(510.0f), static_cast<float>(top + 4));
     toss.use = true;
     press(game, toss);
     run(game, 400);
@@ -407,7 +437,7 @@ void testVialSurvivesWater() {
 void testSwordKnocksProps() {
     Game game(materials());
     // Walk up to the barrels at x = 742 and 756.
-    travel(game, 1, 730.0f, 600);
+    travel(game, 1, C(730.0f), 600);
     run(game, 30);
 
     auto nearestBody = [&](float x) {
@@ -422,13 +452,13 @@ void testSwordKnocksProps() {
         }
         return best;
     };
-    const PixelBody* barrel = nearestBody(742.0f);
+    const PixelBody* barrel = nearestBody(C(742.0f));
     CHECK(barrel != nullptr);
     if (!barrel) return;
     Vec2 before = game.engine().physics().position(*barrel);
     float angleBefore = game.engine().physics().angle(*barrel);
 
-    Input swing = pointerAt(game, 760.0f, kGroundY - 10.0f);
+    Input swing = pointerAt(game, C(760.0f), kCampGroundY - 10.0f);
     swing.use = true;
     press(game, swing);
     run(game, 40);
@@ -442,26 +472,26 @@ void testBowShootsArrows() {
     run(game, 20);
     selectItem(game, Item::Bow);
     Inventory& inv = game.inventory();
-    CHECK(inv.count(Item::Arrow) == 32);
+    CHECK(inv.quiver().count == 32);
 
     // A quick tap barely draws the bow and shoots nothing.
-    Input tap = pointerAt(game, 500.0f, kGroundY - 5.0f);
+    Input tap = pointerAt(game, C(500.0f), kCampGroundY - 5.0f);
     tap.use = true;
     press(game, tap);
-    press(game, pointerAt(game, 500.0f, kGroundY - 5.0f));
+    press(game, pointerAt(game, C(500.0f), kCampGroundY - 5.0f));
     CHECK(game.arrowsShot() == 0);
 
-    shootAt(game, 520.0f, kGroundY - 4.0f);
+    shootAt(game, C(520.0f), kCampGroundY - 4.0f);
     CHECK(game.arrowsShot() == 1);
-    CHECK(inv.count(Item::Arrow) == 31);
+    CHECK(inv.quiver().count == 31);
     CHECK(game.arrowsFlying() == 1);
     run(game, 150);
     CHECK(game.arrowsFlying() == 0);  // stuck in the ground
 
     // With none of the loaded kind left, the bow does not shoot.
-    while (inv.takeOne(Item::Arrow)) {
+    while (inv.takeArrow() != Item::None) {
     }
-    shootAt(game, 520.0f, kGroundY - 4.0f);
+    shootAt(game, C(520.0f), kCampGroundY - 4.0f);
     CHECK(game.arrowsShot() == 1);
 }
 
@@ -472,12 +502,12 @@ void testBombArrowsExplode() {
     Input toggle;
     toggle.inventory = true;
     press(game, toggle);
-    dragSlot(game, 11, 1);  // bomb arrows onto the bow
+    dragSlot(game, 4, 1);  // bomb arrows into the bow
     press(game, toggle);
     CHECK(game.inventory().bowArrow() == Item::BombArrow);
 
     int earth = countCells(game, "soil", false) + countCells(game, "grass", false);
-    shootAt(game, 632.0f, static_cast<float>(kGroundY));
+    shootAt(game, C(632.0f), static_cast<float>(kCampGroundY));
     for (int i = 0; i < 120 && game.explosions() == 0; ++i) game.update(Input{});
     CHECK(game.explosions() == 1);
     CHECK(game.inventory().count(Item::BombArrow) == 5);
@@ -489,22 +519,119 @@ void testBombArrowsExplode() {
 void testFireArrowsSetThingsAlight() {
     Game game(materials());
     // Up against the end wall of the hall, shoot into its timber post.
-    travel(game, -1, 400.0f, 600);
+    travel(game, 1, C(1100.0f), 600);
     selectItem(game, Item::Bow);
     Input toggle;
     toggle.inventory = true;
     press(game, toggle);
-    dragSlot(game, 10, 1);
+    dragSlot(game, 3, 1);  // fire arrows into the bow
     press(game, toggle);
     CHECK(countBurning(game) == 0);
-    shootAt(game, 455.0f, kGroundY - 18.0f, 30);
+    shootAt(game, C(1023.0f), kCampGroundY - 18.0f, 30);
     run(game, 40);
     CHECK(game.arrowsShot() == 1);
     CHECK(countBurning(game) > 0);
 }
 
+const PixelBody* bodyTagged(Game& game, uint32_t tag) {
+    for (const auto& body : game.engine().physics().bodies()) {
+        if (body->tag == tag) return body.get();
+    }
+    return nullptr;
+}
+
+// Digs a hole in the world (camp coordinates, inclusive).
+void dig(Game& game, int x0, int y0, int x1, int y1) {
+    World& world = game.engine().world();
+    for (int y = kCampY + y0; y <= kCampY + y1; ++y) {
+        for (int x = kCampX + x0; x <= kCampX + x1; ++x) {
+            const Cell* c = world.cellPtr(x, y);
+            if (c && !c->rigid()) world.setCell(x, y, Cell{});
+        }
+    }
+}
+
+void testHallFallsWhenUndermined() {
+    // The hall is one rigid body standing on its stone floor.
+    Game game(materials());
+    run(game, 60);
+    const PixelBody* hall = bodyTagged(game, kHallTag);
+    CHECK(hall != nullptr);
+    if (!hall) return;
+    CHECK(std::fabs(game.engine().physics().angle(*hall)) < 0.01f);
+    // Pushing on its wall does not move it.
+    Vec2 before = game.engine().physics().position(*hall);
+    travel(game, 1, C(1100.0f), 600);
+    run(game, 120, [] {
+        Input in;
+        in.right = true;
+        return in;
+    }());
+    CHECK(std::fabs(game.engine().physics().position(*hall).x - before.x) < 1.0f);
+
+    // Take the ground away from under the left two thirds: it tips into the hole.
+    dig(game, 990, 250, 1160, 330);
+    run(game, 240);
+    hall = bodyTagged(game, kHallTag);
+    CHECK(hall != nullptr);
+    if (hall) CHECK(std::fabs(game.engine().physics().angle(*hall)) > 0.15f);
+}
+
+void testFlagFallsWhenUndermined() {
+    Game game(materials());
+    run(game, 60);
+    auto flag = [&]() -> const PixelBody* {
+        for (const auto& body : game.engine().physics().bodies()) {
+            if (body->width == 22 && body->height == 66) return body.get();
+        }
+        return nullptr;
+    };
+    CHECK(flag() != nullptr);
+    if (!flag()) return;
+    CHECK(std::fabs(game.engine().physics().angle(*flag())) < 0.01f);
+    // Dig away the ground under the left of its foot, past the pole.
+    dig(game, 1398, 250, 1414, 300);
+    run(game, 240);
+    CHECK(flag() != nullptr);
+    if (flag()) CHECK(std::fabs(game.engine().physics().angle(*flag())) > 0.3f);
+}
+
+// Rides the whole world, east to Levencord and west to the harbour of
+// Ordaran, at a gallop. Every slope on the way can be ridden.
+void testWorldCanBeCrossed() {
+    Game game(materials());
+    mountUp(game);
+    CHECK(game.mounted());
+    int ticks = 0;
+    auto ride = [&](int dir, float targetX) {
+        Input hold;
+        hold.right = dir > 0;
+        hold.left = dir < 0;
+        hold.run = true;
+        int stuck = 0;
+        for (int i = 0; i < 60 * 240; ++i, ++ticks) {
+            float x = game.playerPosition().x;
+            if ((dir > 0 && x >= targetX) || (dir < 0 && x <= targetX)) return true;
+            Input step = hold;
+            if (stuck >= 3 && game.playerOnGround()) {
+                step.jump = true;
+                stuck = 0;
+            }
+            game.update(step);
+            stuck = std::fabs(game.playerPosition().x - x) < 0.2f ? stuck + 1 : 0;
+        }
+        return false;
+    };
+    CHECK(ride(-1, 1400.0f));
+    std::printf("      camp to Ordaran harbour at a gallop: %.0f s\n", ticks / 60.0);
+    ticks = 0;
+    CHECK(ride(1, C(500.0f)));
+    std::printf("      and back to the camp: %.0f s\n", ticks / 60.0);
+}
+
 void testCampDoesNotBurnDownOnItsOwn() {
     Game game(materials());
+    run(game, 30);  // bodies are drawn into the grid from the first tick on
     int thatch = countCells(game, "thatch"), cloth = countCells(game, "cloth_red") + countCells(game, "cloth_cream");
     run(game, 3600);  // a minute of campfire and brazier
     CHECK(countCells(game, "thatch") == thatch);
@@ -549,6 +676,9 @@ int main() {
         {"vial survives water", testVialSurvivesWater},
         {"sword knocks props", testSwordKnocksProps},
         {"bow shoots arrows", testBowShootsArrows},
+        {"hall falls when undermined", testHallFallsWhenUndermined},
+        {"flag falls when undermined", testFlagFallsWhenUndermined},
+        {"world can be crossed", testWorldCanBeCrossed},
         {"bomb arrows explode", testBombArrowsExplode},
         {"fire arrows set things alight", testFireArrowsSetThingsAlight},
         {"camp does not burn down on its own", testCampDoesNotBurnDownOnItsOwn},

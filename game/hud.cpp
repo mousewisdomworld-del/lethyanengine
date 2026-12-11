@@ -101,12 +101,24 @@ void drawSlotContents(Canvas& c, int x, int y, const Inventory& inv, const Slot&
     drawIcon(c, x + 2, y + 2, slot.item, time);
     if (maxStack(slot.item) > 1) drawCount(c, x, y, slot.count, rgb(250, 248, 240));
     if (slot.item == Item::Bow) {
-        // Which arrows it is loaded with, and how many of those are left.
+        // Which arrows are in it, and how many.
+        const Slot& q = inv.quiver();
         c.rect(x + 2, y + 2, 4, 4, rgb(24, 20, 18));
-        c.rect(x + 3, y + 3, 2, 2, arrowColour(inv.bowArrow()));
-        int left = inv.count(inv.bowArrow());
-        drawCount(c, x, y, left, left > 0 ? rgb(250, 248, 240) : rgb(236, 92, 76));
+        if (!q.empty()) c.rect(x + 3, y + 3, 2, 2, arrowColour(q.item));
+        drawCount(c, x, y, q.count, q.empty() ? rgb(236, 92, 76) : rgb(250, 248, 240));
     }
+}
+
+// The quiver: a slot with a leather tab joining it to the bow's slot below.
+void drawQuiver(Canvas& c, int x, int y) {
+    c.rect(x + 7, y + kSlot, 6, 3, rgb(92, 60, 36));
+    c.rect(x + 8, y + kSlot, 4, 3, rgb(124, 84, 50));
+    c.rect(x, y, kSlot, kSlot, rgb(30, 24, 20));
+    c.rect(x + 1, y + 1, kSlot - 2, kSlot - 2, rgb(84, 56, 34));
+    c.rect(x + 1, y + 1, kSlot - 2, 1, rgb(58, 38, 22));
+    c.rect(x + 1, y + 1, 1, kSlot - 2, rgb(58, 38, 22));
+    c.rect(x + 1, y + kSlot - 2, kSlot - 2, 1, rgb(120, 84, 52));
+    c.rect(x + kSlot - 2, y + 1, 1, kSlot - 2, rgb(120, 84, 52));
 }
 
 std::vector<std::string> wrap(const std::string& text, size_t width) {
@@ -130,7 +142,7 @@ std::vector<std::string> wrap(const std::string& text, size_t width) {
     return lines;
 }
 
-void drawTooltip(Canvas& c, const Inventory& inv, Item item, int px, int py) {
+void drawTooltip(Canvas& c, const Inventory& inv, Item item, bool inBow, int px, int py) {
     struct Line {
         std::string text;
         uint32_t colour;
@@ -143,9 +155,12 @@ void drawTooltip(Canvas& c, const Inventory& inv, Item item, int px, int py) {
     lines.push_back({itemName(item), titleColour});
     for (const std::string& l : wrap(itemDescription(item), 30)) lines.push_back({l, rgb(196, 190, 204)});
     if (item == Item::Bow) {
-        std::string loaded = std::string("Loaded: ") + itemName(inv.bowArrow()) + " (" +
-                             std::to_string(inv.count(inv.bowArrow())) + ")";
-        lines.push_back({loaded, rgb(250, 220, 110)});
+        const Slot& q = inv.quiver();
+        std::string loaded = q.empty() ? std::string("No arrows in it")
+                                       : std::string("Loaded: ") + itemName(q.item) + " (" + std::to_string(q.count) + ")";
+        lines.push_back({loaded, q.empty() ? rgb(236, 120, 100) : rgb(250, 220, 110)});
+    } else if (inBow) {
+        lines.push_back({"In the bow", rgb(250, 220, 110)});
     } else if (isArrow(item)) {
         lines.push_back({"Drop on the bow to load", rgb(150, 144, 160)});
     }
@@ -169,21 +184,24 @@ void drawTooltip(Canvas& c, const Inventory& inv, Item item, int px, int py) {
 
 }  // namespace
 
-void slotOrigin(int index, int& x, int& y) {
-    if (index < Inventory::kHotbar) {
-        x = kHotbarX + index * kSlot;
-        y = kHotbarY;
-    } else {
-        int i = index - Inventory::kHotbar;
-        x = kHotbarX + (i % Inventory::kHotbar) * kSlot;
-        y = kStorageY + (i / Inventory::kHotbar) * kSlot;
+bool slotOrigin(const Inventory& inv, int index, int& x, int& y) {
+    if (index == Inventory::kQuiver) {
+        int bow = inv.bowSlot();
+        if (bow < 0) return false;
+        x = kHotbarX + bow * kSlot;
+        y = kHotbarY - kSlot - 3;
+        return true;
     }
+    if (index < 0 || index >= Inventory::kHotbar) return false;
+    x = kHotbarX + index * kSlot;
+    y = kHotbarY;
+    return true;
 }
 
-int slotAt(float px, float py, bool open) {
-    for (int i = 0; i < (open ? Inventory::kSize : Inventory::kHotbar); ++i) {
+int slotAt(const Inventory& inv, float px, float py, bool open) {
+    for (int i = 0; i <= (open ? Inventory::kQuiver : Inventory::kHotbar - 1); ++i) {
         int x = 0, y = 0;
-        slotOrigin(i, x, y);
+        if (!slotOrigin(inv, i, x, y)) continue;
         if (px >= x && px < x + kSlot && py >= y && py < y + kSlot) return i;
     }
     return -1;
@@ -303,56 +321,40 @@ void drawIcon(Canvas& c, int x, int y, Item item, float time) {
 void drawInventory(Canvas& frame, Canvas& scratch, const Inventory& inv, bool open, bool pointerInView, float pointerX,
                    float pointerY, float time) {
     int sx = 0, sy = 0;
-    if (!open) {
-        // Just the hotbar, drawn off to the side and blended over the world.
-        const int x0 = kHotbarX - 1, y0 = kHotbarY - 1, w = Inventory::kHotbar * kSlot + 2, h = kSlot + 2;
-        for (int y = y0; y < y0 + h; ++y) {
-            for (int x = x0; x < x0 + w; ++x) scratch.set(x, y, 0);
-        }
-        for (int i = 0; i < Inventory::kHotbar; ++i) {
-            slotOrigin(i, sx, sy);
-            drawSlot(scratch, sx, sy);
-            drawSlotContents(scratch, sx, sy, inv, inv.slot(i), time);
-        }
-        slotOrigin(inv.selected(), sx, sy);
-        outlineRect(scratch, sx - 1, sy - 1, kSlot + 2, kSlot + 2, rgb(244, 232, 196));
-        outlineRect(scratch, sx, sy, kSlot, kSlot, rgb(170, 148, 104));
-        for (int y = y0; y < y0 + h; ++y) {
-            for (int x = x0; x < x0 + w; ++x) {
-                uint32_t c = scratch.get(x, y);
-                if (c >> 24) frame.set(x, y, mixed(frame.get(x, y), c, kClosedOpacity));
-            }
-        }
-        return;
+    // The hotbar is drawn off to the side and blended over the world: see-
+    // through while playing, solid with the inventory open.
+    const int x0 = kHotbarX - 1, y0 = kHotbarY - 1, w = Inventory::kHotbar * kSlot + 2, h = kSlot + 2;
+    for (int y = y0; y < y0 + h; ++y) {
+        for (int x = x0; x < x0 + w; ++x) scratch.set(x, y, 0);
     }
+    for (int i = 0; i < Inventory::kHotbar; ++i) {
+        slotOrigin(inv, i, sx, sy);
+        drawSlot(scratch, sx, sy);
+        drawSlotContents(scratch, sx, sy, inv, inv.slot(i), time);
+    }
+    slotOrigin(inv, inv.selected(), sx, sy);
+    outlineRect(scratch, sx - 1, sy - 1, kSlot + 2, kSlot + 2, rgb(244, 232, 196));
+    outlineRect(scratch, sx, sy, kSlot, kSlot, rgb(170, 148, 104));
+    const float opacity = open ? 1.0f : kClosedOpacity;
+    for (int y = y0; y < y0 + h; ++y) {
+        for (int x = x0; x < x0 + w; ++x) {
+            uint32_t c = scratch.get(x, y);
+            if (c >> 24) frame.set(x, y, mixed(frame.get(x, y), c, opacity));
+        }
+    }
+    if (!open) return;
 
-    // Open: a solid panel with storage above the hotbar.
-    const int px0 = kHotbarX - 6, py0 = kStorageY - 14, pw = Inventory::kHotbar * kSlot + 12, ph = kViewH - py0;
-    frame.rect(px0, py0, pw, ph, rgb(30, 24, 20));
-    frame.rect(px0 + 1, py0 + 1, pw - 2, ph - 1, rgb(104, 86, 66));
-    frame.rect(px0 + 1, py0 + 1, pw - 2, 1, rgb(146, 124, 96));
-    frame.rect(px0 + 1, py0 + 1, 1, ph - 1, rgb(146, 124, 96));
-    drawText(frame, px0 + 6, py0 + 5, "Inventory", rgb(240, 228, 200));
-    drawText(frame, px0 + pw - 6 - textWidth("I to close"), py0 + 5, "I to close", rgb(190, 172, 140));
-    frame.rect(kHotbarX, kHotbarY - 3, Inventory::kHotbar * kSlot, 1, rgb(74, 60, 46));  // divider above the hotbar
-    for (int i = 0; i < Inventory::kSize; ++i) {
-        slotOrigin(i, sx, sy);
-        drawSlot(frame, sx, sy);
-        drawSlotContents(frame, sx, sy, inv, inv.slot(i), time);
+    const std::string label = "Inventory - I to close";
+    drawText(frame, kHotbarX + Inventory::kHotbar * kSlot - textWidth(label), kHotbarY - 9, label, rgb(240, 228, 200));
+    if (slotOrigin(inv, Inventory::kQuiver, sx, sy)) {
+        drawQuiver(frame, sx, sy);
+        drawSlotContents(frame, sx, sy, inv, inv.quiver(), time);
     }
-    slotOrigin(inv.selected(), sx, sy);
-    outlineRect(frame, sx - 1, sy - 1, kSlot + 2, kSlot + 2, rgb(244, 232, 196));
-    outlineRect(frame, sx, sy, kSlot, kSlot, rgb(170, 148, 104));
     if (!pointerInView) return;
 
     const int mx = static_cast<int>(std::floor(pointerX)), my = static_cast<int>(std::floor(pointerY));
-    int hover = slotAt(pointerX, pointerY, true);
+    int hover = slotAt(inv, pointerX, pointerY, true);
     if (inv.dragging()) {
-        if (hover >= 0) {
-            slotOrigin(hover, sx, sy);
-            frame.rect(sx + 2, sy + 2, kSlot - 4, kSlot - 4, rgb(120, 104, 86));
-            drawSlotContents(frame, sx, sy, inv, inv.slot(hover), time);
-        }
         // The item follows the pointer.
         Slot held = inv.dragged();
         drawIcon(frame, mx - 8, my - 8, held.item, time);
@@ -360,9 +362,9 @@ void drawInventory(Canvas& frame, Canvas& scratch, const Inventory& inv, bool op
         return;
     }
     if (hover >= 0 && !inv.slot(hover).empty()) {
-        slotOrigin(hover, sx, sy);
+        slotOrigin(inv, hover, sx, sy);
         outlineRect(frame, sx + 1, sy + 1, kSlot - 2, kSlot - 2, rgb(200, 186, 150));
-        drawTooltip(frame, inv, inv.slot(hover).item, mx, my);
+        drawTooltip(frame, inv, inv.slot(hover).item, hover == Inventory::kQuiver, mx, my);
     }
 }
 

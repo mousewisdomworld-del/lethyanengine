@@ -12,6 +12,7 @@ endif()
 option(LETHYAN_BUILD_APP "Build the SDL3 sandbox app" ON)
 option(LETHYAN_BUILD_GAME "Build the SDL3 game demo" ON)
 option(LETHYAN_BUILD_TESTS "Build the headless tests" ON)
+option(LETHYAN_BUILD_CATALOG "Build the tool that renders the city building catalog" ON)
 
 include(FetchContent)
 find_package(Threads REQUIRED)
@@ -94,7 +95,8 @@ if(LETHYAN_BUILD_GAME)
     game/hud.cpp
     game/inventory.cpp
     game/rig.cpp
-    game/scene.cpp)
+    game/scene.cpp
+    game/terrain.cpp)
   target_link_libraries(lethyan_game PRIVATE lethyan SDL3::SDL3)
   target_include_directories(lethyan_game PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
   if(MSVC)
@@ -120,10 +122,26 @@ if(LETHYAN_BUILD_TESTS)
     game/hud.cpp
     game/inventory.cpp
     game/rig.cpp
-    game/scene.cpp)
+    game/scene.cpp
+    game/terrain.cpp)
   target_link_libraries(lethyan_game_tests PRIVATE lethyan)
   target_compile_definitions(lethyan_game_tests PRIVATE
     LETHYAN_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data"
     LETHYAN_GAME_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/game/data")
   add_test(NAME lethyan_game_tests COMMAND lethyan_game_tests)
+endif()
+
+# --- Building catalog (renders catalog/*.png; not part of the game) ----------
+if(LETHYAN_BUILD_CATALOG)
+  add_executable(lethyan_building_catalog
+    tools/building_catalog.cpp
+    game/buildings.cpp
+    game/hud.cpp
+    game/inventory.cpp
+    game/rig.cpp)
+  target_include_directories(lethyan_building_catalog PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(lethyan_building_catalog PRIVATE lethyan)
+  target_compile_definitions(lethyan_building_catalog PRIVATE
+    LETHYAN_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data"
+    LETHYAN_GAME_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/game/data")
 endif()

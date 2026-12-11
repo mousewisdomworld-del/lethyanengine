@@ -7,23 +7,23 @@
 
 namespace game {
 
-// The inventory on screen. The hotbar sits at the bottom of the view, see-
-// through while you play; opening the inventory draws it solid, with the
-// three storage rows above it.
+// The inventory on screen: the hotbar at the bottom of the view, see-through
+// while you play. Opening the inventory draws it solid and shows the bow's
+// arrow slot (its quiver) just above the bow.
 namespace hud {
 
 constexpr int kViewW = 480, kViewH = 270;
 constexpr int kSlot = 20;  // slot size in pixels, border included
 constexpr int kHotbarX = (kViewW - Inventory::kHotbar * kSlot) / 2;
 constexpr int kHotbarY = kViewH - kSlot - 3;
-constexpr int kStorageY = kHotbarY - 5 - 3 * kSlot;
 constexpr float kClosedOpacity = 0.55f;
 
-// Top-left corner of a slot on screen.
-void slotOrigin(int index, int& x, int& y);
-// The slot under a point of the view, or -1. Storage slots only count when
+// Top-left corner of a slot on screen (a hotbar slot, or Inventory::kQuiver,
+// which sits above the bow). False if the slot is not on screen.
+bool slotOrigin(const Inventory& inventory, int index, int& x, int& y);
+// The slot under a point of the view, or -1. The quiver only counts when
 // the inventory is open.
-int slotAt(float x, float y, bool open);
+int slotAt(const Inventory& inventory, float x, float y, bool open);
 
 // A 3 x 5 capital-letter pixel font, 4 pixels per character.
 int textWidth(const std::string& text);

@@ -28,6 +28,7 @@ struct HorseState {
     float time = 0;        // seconds, drives breathing and the tail
     float headDip = 0;     // 0..1, lowers the head to graze
     float air = 0;         // 0..1, legs tucked up for a jump
+    float slope = 0;       // how the ground falls away to the right (dy/dx), to tilt the body
     bool ridden = false;
 };
 

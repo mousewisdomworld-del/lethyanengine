@@ -13,7 +13,7 @@ using namespace lethyan;
 namespace {
 
 constexpr float kPi = 3.14159265f;
-constexpr int kCameraY = 45;            // the view is fixed vertically
+constexpr float kCameraFeet = 205.0f;   // the view keeps the rider's feet this far from its top
 constexpr float kGravity = 520.0f;      // for the rider, the horse, vials and arrows
 constexpr float kBreakSpeed = 80.0f;    // a vial hitting something hard faster than this shatters
 constexpr size_t kMaxVials = 48;
@@ -22,13 +22,16 @@ constexpr size_t kMaxArrows = 96;
 // Collision boxes. The rider on foot is about 5 x 20 cells; the horse is
 // as long as its body (head and tail stick out a little) and, ridden, as
 // tall as the rider's helmet.
-constexpr int kFootHalfWidth = 2, kFootHeight = 20;
-constexpr int kHorseHalfWidth = 13, kHorseHeight = 26, kRiddenHeight = 34;
+constexpr int kFootHalfWidth = 2, kFootHeight = 20, kFootLegsHalfWidth = 1, kFootLegs = 6;
+constexpr int kHorseHalfWidth = 13, kHorseHeight = 26, kRiddenHeight = 34, kHorseLegsHalfWidth = 3, kHorseLegs = 13;
 constexpr int kFootStep = 4, kHorseStep = 6;  // ledges this high are stepped onto without jumping
 constexpr float kFootJump = 165.0f;           // about 26 cells high
 constexpr float kHorseJump = 172.0f;          // about 28 cells high
 
 constexpr float kBowDrawTime = 0.55f;
+// Most push a rider on foot or a horse can give a prop in one tick, as an
+// impulse. For scale: a barrel weighs about 120, the hall about 9000.
+constexpr float kFootPush = 1000.0f, kHorsePush = 2500.0f;
 constexpr int kBlastRadius = 13;
 
 float smooth(float t) {
@@ -64,6 +67,8 @@ Game::Game(const MaterialTable& materials)
     clothRed_ = mats.find("cloth_red");
     clothCream_ = mats.find("cloth_cream");
     clothBlue_ = mats.find("cloth_blue");
+    wallPlank_ = mats.find("wall_plank");
+    lamplight_ = mats.find("lamplight");
 
     opacity_.assign(mats.size(), 255);
     for (size_t i = 0; i < mats.size(); ++i) {
@@ -80,15 +85,17 @@ Game::Game(const MaterialTable& materials)
     player_.x = scene_.playerStartX;
     horse_.x = scene_.horseStartX;
     horse_.facing = -1;
-    player_.y = dropTo(player_.x, kGroundY - 30.0f, Box{kFootHalfWidth, kFootHeight});
-    horse_.y = dropTo(horse_.x, kGroundY - 30.0f, Box{kHorseHalfWidth, kHorseHeight});
+    auto startHeight = [&](float x) { return static_cast<float>(scene_.surface[static_cast<size_t>(x)] - 30); };
+    player_.y = dropTo(player_.x, startHeight(player_.x), Box{kFootHalfWidth, kFootHeight, kFootLegsHalfWidth, kFootLegs});
+    horse_.y = dropTo(horse_.x, startHeight(horse_.x), Box{kHorseHalfWidth, kHorseHeight, kHorseLegsHalfWidth, kHorseLegs});
     player_.drawY = player_.y;
     horse_.drawY = horse_.y;
     camX_ = std::clamp(player_.x - kViewW * 0.5f, 0.0f, static_cast<float>(kWorldW - kViewW));
+    camY_ = std::clamp(player_.y - kCameraFeet, 0.0f, static_cast<float>(kWorldH - kViewH));
 }
 
 Vec2 Game::camera() const {
-    return Vec2{std::floor(camX_), static_cast<float>(kCameraY)};
+    return Vec2{std::floor(camX_), std::floor(camY_)};
 }
 
 size_t Game::vialsInFlight() const {
@@ -131,7 +138,9 @@ bool Game::solidAt(int x, int y) const {
     const World& world = engine_.world();
     const Cell* cell = world.cellPtr(x, y);
     if (!cell) return true;
-    if (cell->material == 0) return false;
+    if (cell->material == 0 || backing(cell->material)) return false;
+    // Hanging cloth (banners, flags) is pushed aside.
+    if (cell->material == clothRed_ || cell->material == clothCream_ || cell->material == clothBlue_) return false;
     if (cell->rigid()) return !inChest(x, y);
     Phase phase = engine_.materials()[cell->material].phase;
     if (phase == Phase::Liquid || phase == Phase::Gas) return false;
@@ -147,7 +156,8 @@ bool Game::solidAt(int x, int y) const {
 bool Game::boxFree(float x, float y, Box box) const {
     const int cx = static_cast<int>(std::floor(x)), cy = static_cast<int>(std::floor(y));
     for (int yy = cy - box.height; yy < cy; ++yy) {
-        for (int xx = cx - box.halfWidth; xx <= cx + box.halfWidth; ++xx) {
+        int hw = yy >= cy - box.footHeight ? box.footHalfWidth : box.halfWidth;
+        for (int xx = cx - hw; xx <= cx + hw; ++xx) {
             if (solidAt(xx, yy)) return false;
         }
     }
@@ -157,9 +167,10 @@ bool Game::boxFree(float x, float y, Box box) const {
 PixelBody* Game::bodyInBox(float x, float y, Box box, Vec2& contact) {
     const int cx = static_cast<int>(std::floor(x)), cy = static_cast<int>(std::floor(y));
     for (int yy = cy - box.height; yy < cy; ++yy) {
-        for (int xx = cx - box.halfWidth; xx <= cx + box.halfWidth; ++xx) {
+        int hw = yy >= cy - box.footHeight ? box.footHalfWidth : box.halfWidth;
+        for (int xx = cx - hw; xx <= cx + hw; ++xx) {
             const Cell* cell = engine_.world().cellPtr(xx, yy);
-            if (!cell || !cell->rigid() || inChest(xx, yy)) continue;
+            if (!cell || !cell->rigid() || !solidAt(xx, yy)) continue;
             if (PixelBody* body = engine_.physics().bodyAt(xx, yy)) {
                 contact = Vec2{xx + 0.5f, yy + 0.5f};
                 return body;
@@ -286,14 +297,17 @@ PixelBody* Game::move(Mover& m, Box box, int stepUp, float dt, Vec2& contact) {
 }
 
 // Walking into a loose prop leans on it: it is pushed toward walking pace,
-// so light things slide or tip over and heavy ones barely move.
+// with no more force than a person (or a horse) has, so light things slide
+// or tip over and heavy ones, such as the hall, do not move.
 void Game::push(PixelBody* body, Vec2 contact, float speed) {
     if (!body || speed == 0.0f) return;
     PhysicsWorld& physics = engine_.physics();
     float want = std::clamp(speed, -70.0f, 70.0f);
     float dv = want - physics.velocity(*body).x;
     if (dv * want <= 0.0f) return;  // already moving away at least that fast
-    physics.applyImpulse(*body, Vec2{physics.mass(*body) * dv * 0.2f, 0.0f}, contact);
+    const float strength = mounted_ ? kHorsePush : kFootPush;
+    float impulse = std::clamp(physics.mass(*body) * dv * 0.2f, -strength, strength);
+    physics.applyImpulse(*body, Vec2{impulse, 0.0f}, contact);
 }
 
 // ---------------------------------------------------------------------------
@@ -311,6 +325,7 @@ HorseState Game::horseState() const {
     h.time = time_;
     h.headDip = headDip_;
     h.air = horseAir_;
+    h.slope = horseSlope_;
     h.ridden = mounted_;
     return h;
 }
@@ -330,7 +345,7 @@ PersonState Game::personState() const {
     }
     s.bowDraw = bowDraw_;
     s.aim = aim_;
-    s.nocked = inventory_.count(inventory_.bowArrow()) > 0;
+    s.nocked = !inventory_.quiver().empty();
     s.vialInHand = s.held == Held::Vial && (throwing_ < 0.0f || !vialReleased_);
 
     if (hop_ >= 0.0f) {
@@ -362,7 +377,7 @@ void Game::toggleMount() {
     HorsePose pose = horsePose(horseState());
     // The rider's ground point that puts the hips exactly on the saddle.
     Vec2 seat{pose.saddle.x, pose.saddle.y + 8.5f};
-    const Box foot{kFootHalfWidth, kFootHeight};
+    const Box foot{kFootHalfWidth, kFootHeight, kFootLegsHalfWidth, kFootLegs};
     if (mounted_) {
         if (!horse_.grounded) return;
         // Step down behind the saddle, or wherever there is room.
@@ -427,7 +442,7 @@ void Game::handleInventory(const Input& input) {
     if (input.scroll != 0) inventory_.scroll(input.scroll);
     if (!inventoryOpen_) return;
 
-    int slot = input.pointerInView ? hud::slotAt(input.pointerX, input.pointerY, true) : -1;
+    int slot = input.pointerInView ? hud::slotAt(inventory_, input.pointerX, input.pointerY, true) : -1;
     if (input.pointerPressed && slot >= 0) inventory_.beginDrag(slot);
     // Let go: drop it where the pointer is. (Also if the button came up
     // somewhere the release was not seen, such as outside the window.)
@@ -442,7 +457,7 @@ void Game::handleInventory(const Input& input) {
 void Game::sweepBladeCell(int x, int y, Vec2 tipVelocity) {
     World& world = engine_.world();
     Cell* cell = world.cellPtr(x, y);
-    if (!cell || cell->material == 0) return;
+    if (!cell || cell->material == 0 || backing(cell->material)) return;
     Rng& rng = world.rng();
 
     if (cell->rigid()) {
@@ -635,7 +650,8 @@ void Game::updateVials() {
                 break;
             }
             Phase phase = mats[cell->material].phase;
-            bool soft = cell->material == 0 || (!cell->rigid() && (phase == Phase::Gas || phase == Phase::Liquid));
+            bool soft = cell->material == 0 || backing(cell->material) ||
+                        (!cell->rigid() && (phase == Phase::Gas || phase == Phase::Liquid));
             if (soft) {
                 inLiquid = inLiquid || phase == Phase::Liquid;
                 v.x = nx;
@@ -682,8 +698,8 @@ Vec2 Game::launchPoint(Vec2 from, Vec2 to) const {
 }
 
 void Game::shootArrow(const PersonPose& pose) {
-    Item kind = inventory_.bowArrow();
-    if (!inventory_.takeOne(kind)) return;  // nothing of that kind left: the string just snaps back
+    Item kind = inventory_.takeArrow();
+    if (kind == Item::None) return;  // nothing in the bow: the string just snaps back
     const Mover& mover = mounted_ ? horse_ : player_;
     Vec2 dir{std::cos(aim_), std::sin(aim_)};
     float speed = 170.0f + 330.0f * smooth(bowDraw_);
@@ -711,7 +727,7 @@ bool Game::arrowStopsAt(int x, int y) const {
     const World& world = engine_.world();
     const Cell* cell = world.cellPtr(x, y);
     if (!cell) return true;
-    if (cell->material == 0) return false;
+    if (cell->material == 0 || backing(cell->material)) return false;
     if (cell->rigid()) return true;
     Phase phase = engine_.materials()[cell->material].phase;
     if (phase == Phase::Liquid || phase == Phase::Gas) return false;
@@ -1009,7 +1025,7 @@ void Game::update(const Input& input) {
         if (hop_ < 0.0f) steer(player_, dir, footTop, 600.0f, 700.0f, dt);
     }
     Vec2 contact{};
-    PixelBody* bumped = move(horse_, Box{kHorseHalfWidth, mounted_ ? kRiddenHeight : kHorseHeight}, kHorseStep, dt, contact);
+    PixelBody* bumped = move(horse_, Box{kHorseHalfWidth, mounted_ ? kRiddenHeight : kHorseHeight, kHorseLegsHalfWidth, kHorseLegs}, kHorseStep, dt, contact);
     if (mounted_) {
         push(bumped, contact, static_cast<float>(dir) * horseTop);
         player_.x = horse_.x;
@@ -1018,7 +1034,7 @@ void Game::update(const Input& input) {
         player_.vx = horse_.vx;
         player_.grounded = horse_.grounded;
     } else if (hop_ < 0.0f) {
-        bumped = move(player_, Box{kFootHalfWidth, kFootHeight}, kFootStep, dt, contact);
+        bumped = move(player_, Box{kFootHalfWidth, kFootHeight, kFootLegsHalfWidth, kFootLegs}, kFootStep, dt, contact);
         push(bumped, contact, static_cast<float>(dir) * footTop);
     }
 
@@ -1030,6 +1046,12 @@ void Game::update(const Input& input) {
         horsePhase_ += speed * dt / horseStrideLength(horseGait_);
         horsePhase_ -= std::floor(horsePhase_);
         horseAir_ = approach(horseAir_, horse_.grounded ? 0.0f : 1.0f, 0.2f);
+        // How the ground slopes under the horse, to tilt its body along it.
+        if (horse_.grounded) {
+            float ahead = groundUnder(horse_.x + 9.0f, horse_.y, 14, 14, 1), behind = groundUnder(horse_.x - 9.0f, horse_.y, 14, 14, 1);
+            float slope = std::clamp((ahead - behind) / 18.0f, -1.0f, 1.0f);
+            horseSlope_ += (slope - horseSlope_) * 0.2f;
+        }
         // Left alone and standing, the horse lowers its head to graze now and then.
         bool idle = speed < 1.0f && !mounted_ && hop_ < 0.0f;
         horseIdle_ = idle ? horseIdle_ + dt : 0.0f;
@@ -1073,10 +1095,15 @@ void Game::update(const Input& input) {
     {
         const Mover& focus = mounted_ ? horse_ : player_;
         float focusX = hop_ >= 0.0f ? hopFrom_.x + (hopTo_.x - hopFrom_.x) * smooth(hop_) : focus.x;
+        float focusY = hop_ >= 0.0f ? hopFrom_.y + (hopTo_.y - hopFrom_.y) * smooth(hop_) : focus.drawY;
         lookAhead_ += (focus.facing * 34.0f - lookAhead_) * 0.03f;
         float target = focusX + lookAhead_ - kViewW * 0.5f;
         camX_ += (target - camX_) * 0.1f;
         camX_ = std::clamp(camX_, 0.0f, static_cast<float>(kWorldW - kViewW));
+        // Vertically the camera lags less while falling, so it never loses the rider.
+        float targetY = focusY - kCameraFeet;
+        camY_ += (targetY - camY_) * (targetY > camY_ ? 0.16f : 0.08f);
+        camY_ = std::clamp(camY_, 0.0f, static_cast<float>(kWorldH - kViewH));
     }
 }
 
@@ -1090,10 +1117,19 @@ void Game::drawCells(Canvas& frame, int camX, int camY) {
     for (int cy = World::chunkCoord(camY); cy <= World::chunkCoord(camY + kViewH - 1); ++cy) {
         for (int cx = World::chunkCoord(camX); cx <= World::chunkCoord(camX + kViewW - 1); ++cx) {
             const Chunk* chunk = world.findChunk(cx, cy);
-            if (!chunk) continue;
             int ox = cx * kChunkSize, oy = cy * kChunkSize;
             int x0 = std::max(camX, ox), x1 = std::min(camX + kViewW - 1, ox + kChunkMask);
             int y0 = std::max(camY, oy), y1 = std::min(camY + kViewH - 1, oy + kChunkMask);
+            if (!chunk) {
+                // Outside the created band: open sky above the ground, solid rock below it.
+                for (int y = y0; y <= y1; ++y) {
+                    for (int x = x0; x <= x1; ++x) {
+                        if (x < 0 || x >= kWorldW || y <= scene_.surface[static_cast<size_t>(x)]) continue;
+                        frame.px[size_t(y - camY) * kViewW + (x - camX)] = scaled(rgb(52, 50, 56), 0.85f + 0.3f * noise2(x / 5, y / 3, 401));
+                    }
+                }
+                continue;
+            }
             for (int y = y0; y <= y1; ++y) {
                 const Cell* row = &chunk->at(0, y - oy);
                 uint32_t* out = &frame.px[size_t(y - camY) * kViewW];
@@ -1179,6 +1215,10 @@ void Game::drawLights(Canvas& frame, int camX, int camY) {
     };
     for (size_t i = 0; i < scene_.lights.size(); ++i) {
         const Light& light = scene_.lights[i];
+        if (light.checkX >= 0) {
+            const Cell* cell = world.cellPtr(light.checkX, light.checkY);
+            if (!cell || cell->material != light.checkMaterial) continue;
+        }
         float strength = 1.0f;
         if (light.fromFire) {
             int flames = 0;
@@ -1202,16 +1242,22 @@ void Game::drawLights(Canvas& frame, int camX, int camY) {
 }
 
 void Game::render(Canvas& frame) {
-    const int camX = static_cast<int>(std::floor(camX_)), camY = kCameraY;
-    const Vec2 cam{static_cast<float>(camX), static_cast<float>(camY)};
+    const Vec2 cam = camera();
+    const int camX = static_cast<int>(cam.x), camY = static_cast<int>(cam.y);
 
-    // Sky, then two backdrop layers that scroll slower than the world.
+    // Sky, then two backdrop layers that scroll slower than the world, both
+    // across and (less) up and down. Below a layer's bottom row its last row
+    // carries on; above its top there is sky.
     frame.px = sky_.px;
+    const float referenceY = static_cast<float>(kPlainY) - kCameraFeet;  // camera height on the plains
     auto backdrop = [&](const Canvas& layer, float parallax) {
         int shift = static_cast<int>(camX * parallax);
+        int lift = static_cast<int>(std::lround((cam.y - referenceY) * parallax * 0.6f));
         for (int y = 0; y < kViewH; ++y) {
+            int row = std::min(y + lift, layer.h - 1);
+            if (row < 0) continue;
             for (int x = 0; x < kViewW; ++x) {
-                uint32_t c = layer.px[size_t(y) * layer.w + (x + shift) % layer.w];
+                uint32_t c = layer.px[size_t(row) * layer.w + (x + shift) % layer.w];
                 if (c >> 24) frame.px[size_t(y) * kViewW + x] = c;
             }
         }
@@ -1219,10 +1265,12 @@ void Game::render(Canvas& frame) {
     backdrop(farLayer_, 0.12f);
     backdrop(midLayer_, 0.4f);
 
-    // Painted scenery that sits right behind the simulated world.
+    // Painted scenery that sits right behind the simulated world (around the camp).
     for (int y = 0; y < kViewH; ++y) {
+        int dy = camY + y - scene_.decorY;
+        if (dy < 0 || dy >= scene_.decor.h) continue;
         for (int x = 0; x < kViewW; ++x) {
-            uint32_t c = scene_.decor.get(camX + x, camY + y);
+            uint32_t c = scene_.decor.get(camX + x - scene_.decorX, dy);
             if (c >> 24) frame.px[size_t(y) * kViewW + x] = c;
         }
     }
@@ -1272,12 +1320,15 @@ void Game::render(Canvas& frame) {
 
     // Blades of grass stand in front of hooves and boots.
     const World& world = engine_.world();
-    for (int wy = kGroundY - 14; wy <= kGroundY + 6; ++wy) {
-        for (int x = 0; x < kViewW; ++x) {
-            const Cell* cell = world.cellPtr(camX + x, wy);
+    for (int x = 0; x < kViewW; ++x) {
+        const int wx = camX + x;
+        if (wx < 0 || wx >= kWorldW) continue;
+        const int top = scene_.surface[static_cast<size_t>(wx)];
+        for (int wy = std::max(top - 14, camY); wy <= std::min(top + 6, camY + kViewH - 1); ++wy) {
+            const Cell* cell = world.cellPtr(wx, wy);
             if (!cell || cell->material != grass_) continue;
-            const Cell* b1 = world.cellPtr(camX + x, wy + 1);
-            const Cell* b2 = world.cellPtr(camX + x, wy + 2);
+            const Cell* b1 = world.cellPtr(wx, wy + 1);
+            const Cell* b2 = world.cellPtr(wx, wy + 2);
             if (b1 && b2 && b1->material == grass_ && b2->material == grass_) {
                 frame.set(x, wy - camY, cellColor(*cell, mats));
             }

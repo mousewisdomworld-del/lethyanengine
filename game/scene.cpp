@@ -1,5 +1,7 @@
 #include "game/scene.h"
 
+#include "game/terrain.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -11,11 +13,19 @@ using namespace lethyan;
 
 namespace {
 
+struct Sprite;
+
 // Places cells. `shade` (0..255, 128 = the material's plain colour) is how
 // detail is drawn: darker values for seams and shadows, lighter for edges.
+// Coordinates are the camp's: (ox, oy) is where camp (0, 0) is in the world.
+// With `into` set, cells go into that body bitmap instead of the world, with
+// camp (ix, iy) at its top-left corner.
 struct Painter {
     Engine& engine;
     const MaterialTable& mats;
+    int ox = 0, oy = 0;
+    Sprite* into = nullptr;
+    int ix = 0, iy = 0;
 
     MaterialId id(const char* name) const {
         MaterialId m = mats.find(name);
@@ -32,8 +42,8 @@ struct Painter {
         c.shade = static_cast<uint8_t>(std::clamp(shade, 0, 255));
         return c;
     }
-    void put(int x, int y, MaterialId material, int shade) { engine.world().setCell(x, y, cell(material, shade)); }
-    void erase(int x, int y) { engine.world().setCell(x, y, Cell{}); }
+    void put(int x, int y, MaterialId material, int shade);
+    void erase(int x, int y);
 
     template <typename ShadeFn>
     void fill(int x0, int y0, int x1, int y1, MaterialId material, ShadeFn shade) {
@@ -88,23 +98,46 @@ struct Sprite {
             for (int x = x0; x <= x1; ++x) put(x, y, material, shade(x, y));
         }
     }
-    // Drops the body so that its bottom edge rests at `groundY`, centred on cx.
+    // Drops the body so that its bottom edge rests at `groundY`, centred on
+    // cx (camp coordinates).
     PixelBody* place(Engine& engine, float cx, float groundY) {
-        return engine.physics().createBody(w, h, px, cx, groundY - h * 0.5f);
+        return engine.physics().createBody(w, h, px, cx + painter.ox, groundY - h * 0.5f + painter.oy);
+    }
+    // Makes the body where it was drawn: camp (x0, y0) is its top-left cell.
+    PixelBody* placeAt(Engine& engine, int x0, int y0) {
+        return engine.physics().createBody(w, h, px, painter.ox + x0 + w * 0.5f, painter.oy + y0 + h * 0.5f);
     }
 };
+
+void Painter::put(int x, int y, MaterialId material, int shade) {
+    if (into) into->put(x - ix, y - iy, material, shade);
+    else engine.world().setCell(x + ox, y + oy, cell(material, shade));
+}
+
+void Painter::erase(int x, int y) {
+    if (into) into->erase(x - ix, y - iy);
+    else engine.world().setCell(x + ox, y + oy, Cell{});
+}
 
 // ---------------------------------------------------------------------------
 // Ground
 // ---------------------------------------------------------------------------
 
+}  // namespace
+
 // Top of the ground. Flat through the camp, gently rolling outside it.
-int groundTop(int x) {
+int campGroundTop(int x) {
     float roll = 2.6f * std::sin(x * 0.021f) + 1.6f * std::sin(x * 0.057f + 1.3f);
     float edge = 0.0f;
     if (x < 170) edge = std::clamp((170 - x) / 60.0f, 0.0f, 1.0f);
-    if (x > 1010) edge = std::clamp((x - 1010) / 60.0f, 0.0f, 1.0f);
+    if (x > kCampW - 20) edge = std::clamp((x - (kCampW - 20)) / 60.0f, 0.0f, 1.0f);
     return kGroundY + static_cast<int>(std::lround(roll * edge));
+}
+
+namespace {
+
+int groundTop(int x) {
+    return campGroundTop(x);
 }
 
 // Shade of the cobbled earth bank: rows of rounded stones with dark joints.
@@ -126,9 +159,9 @@ int cobbleShade(int x, int y) {
 
 void buildGround(Painter& p) {
     MaterialId grass = p.id("grass"), soil = p.id("soil"), earth = p.id("earth");
-    for (int x = 0; x < kWorldW; ++x) {
+    for (int x = 0; x < kCampW; ++x) {
         int top = groundTop(x);
-        for (int y = top; y < kWorldH; ++y) {
+        for (int y = top; y < 320; ++y) {
             if (y < top + 2) p.put(x, y, grass, noiseShade(x, y, y == top ? 150 : 112, 40, 1));
             else if (y < top + 10) p.put(x, y, soil, y == top + 2 ? 84 : noiseShade(x, y, 128, 46, 2));
             else p.put(x, y, earth, cobbleShade(x, y));
@@ -139,11 +172,11 @@ void buildGround(Painter& p) {
 // Blades of grass standing up from the turf, kept clear of where things stand.
 void buildGrassTufts(Painter& p, const std::vector<std::pair<int, int>>& keepClear) {
     MaterialId grass = p.id("grass");
-    for (int x = 4; x < kWorldW - 4; ++x) {
+    for (int x = 4; x < kCampW - 4; ++x) {
         bool clear = true;
         for (const auto& range : keepClear) clear = clear && (x < range.first || x > range.second);
         if (!clear) continue;
-        bool wild = x < 200 || x > 990;
+        bool wild = x < 200 || x > kCampW - 20;
         float n = noise2(x, 7, 31);
         if (n > (wild ? 0.34f : 0.10f)) continue;
         int height = 1 + static_cast<int>(noise2(x, 8, 32) * (wild ? 4.0f : 2.2f));
@@ -153,85 +186,92 @@ void buildGrassTufts(Painter& p, const std::vector<std::pair<int, int>>& keepCle
 }
 
 // ---------------------------------------------------------------------------
-// The hall: a timber longhouse shown in cross-section. Roof, beams and posts
-// are cells; the far wall behind them is painted into the decor layer.
+// The hall: a timber longhouse shown in cross-section. Everything above the
+// stone floor (frame, roof, banner and the far wall seen through the frame)
+// is one rigid body: it stands on its floor, burns, breaks up and falls over
+// like any other prop. The far wall and its windows are of materials the
+// rider and arrows pass in front of.
 // ---------------------------------------------------------------------------
 
-constexpr int kHallLeft = 262, kHallRight = 457, kHallMid = 360;
+constexpr int kHallMid = 1120;
+constexpr int kHallLeft = kHallMid - 98, kHallRight = kHallMid + 97;
 constexpr int kEaveY = 198, kRidgeY = 146;
-constexpr int kRoofLeft = 236, kRoofRight = 484;
+constexpr int kRoofLeft = kHallMid - 124, kRoofRight = kHallMid + 124;
+constexpr int kHallTop = kRidgeY - 35;  // top of the banner
 
 float roofTop(int x) {
     return kRidgeY + std::fabs(static_cast<float>(x - kHallMid)) * (static_cast<float>(kEaveY + 2 - kRidgeY) / (kHallMid - kRoofLeft));
 }
 
-void buildHall(Painter& p, Canvas& decor) {
+void buildHall(Painter& p, Scene& scene) {
     MaterialId thatch = p.id("thatch"), timber = p.id("timber"), plank = p.id("plank"), stone = p.id("stone");
-    MaterialId red = p.id("cloth_red"), cream = p.id("cloth_cream"), gold = p.id("gold");
+    MaterialId red = p.id("cloth_red"), cream = p.id("cloth_cream"), blue = p.id("cloth_blue"), gold = p.id("gold");
+    MaterialId wall = p.id("wall_plank"), lamp = p.id("lamplight"), iron = p.id("iron");
     const int floorY = kGroundY;
 
-    // --- Decor: the far wall, seen through the open frame --------------------
-    {
-        const uint32_t wall = rgb(58, 38, 25), seam = rgb(44, 28, 18), wallHigh = rgb(48, 32, 22);
-        for (int x = kHallLeft + 2; x <= kHallRight - 2; ++x) {
-            int top = static_cast<int>(roofTop(x)) + 6;
-            for (int y = top; y < floorY; ++y) {
-                bool gable = y < kEaveY;
-                uint32_t c = gable ? wallHigh : wall;
-                if ((x - kHallLeft) % 7 == 0) c = seam;
-                if (!gable && noise2(x / 7, y / 13, 41) < 0.16f && y % 13 == 0) c = seam;  // plank ends
-                decor.set(x, y, scaled(c, 0.92f + 0.16f * noise2(x / 7, 5, 42)));
-            }
-        }
-        // A door in the far wall, two lit windows, a round window in the gable.
-        for (int y = 214; y < floorY; ++y) {
-            // Round-topped: the door narrows over its top eight rows.
-            float rise = y < 222 ? (222 - y) / 8.0f : 0.0f;
-            float halfWidth = 11.5f * std::sqrt(std::max(0.0f, 1.0f - rise * rise));
-            for (int x = 349; x <= 371; ++x) {
-                if (std::fabs(x - 360.0f) > halfWidth) continue;
-                decor.set(x, y, (x - 349) % 6 == 0 ? rgb(30, 19, 12) : rgb(40, 26, 17));
-            }
-        }
-        decor.rect(349, 226, 23, 1, rgb(70, 72, 78));
-        decor.rect(349, 240, 23, 1, rgb(70, 72, 78));
-        decor.rect(367, 232, 2, 2, rgb(190, 150, 60));
-        for (int wx : {300, 414}) {
-            decor.rect(wx - 5, 213, 11, 14, rgb(34, 22, 14));
-            decor.rect(wx - 4, 214, 9, 12, rgb(232, 176, 84));
-            decor.rect(wx - 4, 214, 9, 3, rgb(246, 208, 120));
-            decor.rect(wx, 214, 1, 12, rgb(34, 22, 14));
-            decor.rect(wx - 4, 219, 9, 1, rgb(34, 22, 14));
-        }
-        for (int y = -5; y <= 5; ++y) {
-            for (int x = -5; x <= 5; ++x) {
-                int d = x * x + y * y;
-                if (d <= 30) decor.set(kHallMid - 34 + x, 180 + y, d <= 16 ? rgb(222, 168, 84) : rgb(34, 22, 14));
-                if (d <= 30) decor.set(kHallMid + 34 + x, 180 + y, d <= 16 ? rgb(222, 168, 84) : rgb(34, 22, 14));
-            }
-        }
-        // Shields on the wall and a lantern on a chain under the tie beam.
-        auto shield = [&](int cx, int cy, uint32_t a, uint32_t b) {
-            for (int y = -5; y <= 6; ++y) {
-                for (int x = -4; x <= 4; ++x) {
-                    float edge = y < 2 ? 4.5f : 4.5f - (y - 2) * 1.0f;
-                    if (std::fabs(static_cast<float>(x)) > edge) continue;
-                    decor.set(cx + x, cy + y, (x < 0) == (y < 1) ? a : b);
-                }
-            }
-        };
-        shield(326, 222, rgb(52, 84, 132), rgb(206, 198, 170));
-        shield(392, 222, rgb(150, 52, 44), rgb(206, 198, 170));
-        decor.rect(kHallMid, 202, 1, 5, rgb(60, 62, 70));
-        decor.rect(kHallMid - 2, 207, 5, 6, rgb(60, 62, 70));
-        decor.rect(kHallMid - 1, 208, 3, 4, rgb(255, 214, 120));
-    }
-
-    // --- Stone floor, a step wider than the hall -----------------------------
+    // --- Stone floor, a step wider than the hall (ground, not part of the body)
     p.fill(kHallLeft - 14, floorY, kHallRight + 14, floorY + 1, stone, [](int x, int y) {
         if ((x + 2) % 11 == 0) return 60;
         return noiseShade(x / 11, y, y == kGroundY ? 150 : 110, 40, 51) + static_cast<int>((noise2(x, y, 52) - 0.5f) * 16.0f);
     });
+
+    Sprite body(kRoofRight - kRoofLeft + 1, floorY - kHallTop, p);
+    p.into = &body;
+    p.ix = kRoofLeft;
+    p.iy = kHallTop;
+
+    // --- The far wall, seen through the open frame ----------------------------
+    for (int x = kHallLeft + 2; x <= kHallRight - 2; ++x) {
+        int top = static_cast<int>(roofTop(x)) + 6;
+        for (int y = top; y < floorY; ++y) {
+            bool gable = y < kEaveY;
+            int shade = gable ? 104 : 128;
+            if ((x - kHallLeft) % 7 == 0) shade = 84;
+            if (!gable && noise2(x / 7, y / 13, 41) < 0.16f && y % 13 == 0) shade = 84;  // plank ends
+            p.put(x, y, wall, static_cast<int>(shade * (0.92f + 0.16f * noise2(x / 7, 5, 42))));
+        }
+    }
+    // A door, two lit windows, round windows in the gable.
+    for (int y = 214; y < floorY; ++y) {
+        // Round-topped: the door narrows over its top eight rows.
+        float rise = y < 222 ? (222 - y) / 8.0f : 0.0f;
+        float halfWidth = 11.5f * std::sqrt(std::max(0.0f, 1.0f - rise * rise));
+        for (int x = kHallMid - 11; x <= kHallMid + 11; ++x) {
+            if (std::fabs(static_cast<float>(x - kHallMid)) > halfWidth) continue;
+            p.put(x, y, wall, (x - kHallMid + 11) % 6 == 0 ? 62 : 86);
+        }
+    }
+    p.fill(kHallMid - 11, 226, kHallMid + 11, 226, iron, [](int, int) { return 100; });
+    p.fill(kHallMid - 11, 240, kHallMid + 11, 240, iron, [](int, int) { return 100; });
+    p.fill(kHallMid + 7, 232, kHallMid + 8, 233, gold, [](int, int) { return 150; });
+    for (int wx : {kHallMid - 60, kHallMid + 54}) {
+        p.fill(wx - 5, 213, wx + 5, 226, wall, [](int, int) { return 70; });
+        p.fill(wx - 4, 214, wx + 4, 225, lamp, [](int, int y) { return y < 217 ? 170 : 128; });
+        p.fill(wx, 214, wx, 225, wall, [](int, int) { return 70; });
+        p.fill(wx - 4, 219, wx + 4, 219, wall, [](int, int) { return 70; });
+    }
+    for (int y = -5; y <= 5; ++y) {
+        for (int x = -5; x <= 5; ++x) {
+            int d = x * x + y * y;
+            if (d > 30) continue;
+            for (int cx : {kHallMid - 34, kHallMid + 34}) {
+                if (d <= 16) p.put(cx + x, 180 + y, lamp, 118);
+                else p.put(cx + x, 180 + y, wall, 70);
+            }
+        }
+    }
+    // Shields on the wall.
+    auto shield = [&](int cx, int cy, MaterialId a, MaterialId b) {
+        for (int y = -5; y <= 6; ++y) {
+            for (int x = -4; x <= 4; ++x) {
+                float edge = y < 2 ? 4.5f : 4.5f - (y - 2) * 1.0f;
+                if (std::fabs(static_cast<float>(x)) > edge) continue;
+                p.put(cx + x, cy + y, (x < 0) == (y < 1) ? a : b, 120);
+            }
+        }
+    };
+    shield(kHallMid - 34, 222, blue, cream);
+    shield(kHallMid + 32, 222, red, cream);
 
     // --- Thatched roof ---------------------------------------------------------
     for (int x = kRoofLeft; x <= kRoofRight; ++x) {
@@ -270,6 +310,10 @@ void buildHall(Painter& p, Canvas& decor) {
         p.beam(postX + (dir > 0 ? 3.0f : -1.0f), kEaveY + 16.0f, postX + (dir > 0 ? 15.0f : -13.0f), kEaveY + 4.0f, 2, plank,
                grainAlongX);
     }
+    // A lantern on a chain under the tie beam.
+    p.fill(kHallMid, 202, kHallMid, 206, iron, [](int, int) { return 90; });
+    p.fill(kHallMid - 2, 207, kHallMid + 2, 212, iron, [](int, int) { return 90; });
+    p.fill(kHallMid - 1, 208, kHallMid + 1, 211, lamp, [](int, int) { return 200; });
 
     // --- Banner on the ridge -----------------------------------------------------
     p.fill(kHallMid - 1, kRidgeY - 34, kHallMid, kRidgeY - 7, timber, grainAlongY);
@@ -293,6 +337,16 @@ void buildHall(Painter& p, Canvas& decor) {
             p.put(kHallMid + x, kRidgeY - 31 + y, m, shade);
         }
     }
+
+    p.into = nullptr;
+    if (PixelBody* hall = body.placeAt(p.engine, kRoofLeft, kHallTop)) hall->tag = kHallTag;
+
+    // The lantern's glow, for as long as the lantern hangs where it was hung.
+    Light lantern{static_cast<float>(kHallMid), 210.0f, 62.0f, 70, 46, 16};
+    lantern.checkX = kHallMid;
+    lantern.checkY = 209;
+    lantern.checkMaterial = lamp;
+    scene.lights.push_back(lantern);
 }
 
 // ---------------------------------------------------------------------------
@@ -490,13 +544,22 @@ void placeHayBale(Painter& p, float cx, float groundY) {
     s.place(p.engine, cx, groundY);
 }
 
-// A tall pole with a cloth flag hanging from a crossbar (cells, not a body).
+// A tall pole on a wooden foot with a cloth flag hanging from a crossbar:
+// one rigid body, which a push or a blast can knock over.
 void buildRangeFlag(Painter& p, int x) {
-    MaterialId timber = p.id("timber"), cream = p.id("cloth_cream"), blue = p.id("cloth_blue");
+    MaterialId timber = p.id("timber"), plank = p.id("plank"), cream = p.id("cloth_cream"), blue = p.id("cloth_blue");
     const int g = kGroundY, top = g - 66;
-    clearTurf(p, x - 2, x + 3);
+    clearTurf(p, x - 8, x + 9);
+    Sprite body(22, g - top, p);
+    p.into = &body;
+    p.ix = x - 8;
+    p.iy = top;
     p.fill(x, top, x + 1, g - 1, timber, [x](int px, int py) { return grainAlongY(px, py) + (px == x ? 26 : -20); });
     p.fill(x - 6, top + 2, x + 13, top + 3, timber, grainAlongX);
+    // The foot: a crosspiece on the ground and two struts up to the pole.
+    p.fill(x - 8, g - 2, x + 9, g - 1, plank, [](int px, int py) { return grainAlongX(px, py) - (py == kGroundY - 1 ? 30 : 0); });
+    p.beam(x - 0.5f, g - 13.0f, x - 7.0f, g - 3.0f, 2, plank, grainAlongX);
+    p.beam(x + 1.5f, g - 13.0f, x + 8.0f, g - 3.0f, 2, plank, grainAlongX);
     for (int y = 0; y < 27; ++y) {
         for (int fx = 0; fx < 15; ++fx) {
             if (y > 26 - std::max(0, 4 - std::abs(fx - 7))) continue;  // pointed notch
@@ -507,6 +570,28 @@ void buildRangeFlag(Painter& p, int x) {
             bool border = fx == 0 || fx == 14;
             int shade = border ? 86 : 128 + static_cast<int>(std::sin(fx * 0.8f + y * 0.25f) * 30.0f);
             p.put(x - 3 + fx, top + 4 + y, arrow ? blue : cream, shade);
+        }
+    }
+    p.into = nullptr;
+    body.placeAt(p.engine, x - 8, top);
+}
+
+// The old dry-stone wall behind the camp, crumbling away at both ends.
+void paintCampWall(Canvas& decor, int x0, int x1) {
+    const int wallTop = 219;
+    for (int x = x0; x <= x1; ++x) {
+        // How much of the wall is left: full in the middle, ragged toward the ends.
+        int fromEnd = std::min(x - x0, x1 - x);
+        int lost = fromEnd < 90 ? static_cast<int>((90 - fromEnd) * (0.2f + 0.25f * noise2(x / 6, 1, 144))) : 0;
+        for (int y = wallTop + lost; y < kGroundY + 2; ++y) {
+            int row = (y - wallTop) / 6, ly = (y - wallTop) % 6;
+            int width = 9 + (row * 5 % 4);
+            int shifted = x + static_cast<int>(noise2(row, 9, 141) * 9.0f);
+            int stone = shifted / width, lx = shifted % width;
+            if (row == 0 && noise2(stone, 0, 142) < 0.3f) continue;  // ragged top
+            bool joint = lx == 0 || ly == 0;
+            float k = joint ? 0.62f : 0.86f + 0.3f * noise2(stone, row, 143) + (ly == 1 ? 0.1f : 0.0f);
+            decor.set(x, y, scaled(rgb(86, 88, 96), k));
         }
     }
 }
@@ -529,34 +614,40 @@ void paintFence(Canvas& decor, int x0, int x1) {
 }  // namespace
 
 void buildScene(Engine& engine, Scene& scene) {
-    engine.world().ensureRegion(RectI{0, 0, kWorldW - 1, kWorldH - 1});
-    scene.decor = Canvas(kWorldW, kWorldH, 0);
     scene.fires.clear();
     scene.lights.clear();
 
+    // The land from end to end.
+    Terrain terrain;
+    terrain.build(engine);
+    scene.surface = terrain.surfaces();
+
+    // The camp, in its own coordinates.
+    scene.decor = Canvas(kCampW, 320, 0);
+    scene.decorX = kCampX;
+    scene.decorY = kCampY;
     Painter p{engine, engine.materials()};
+    p.ox = kCampX;
+    p.oy = kCampY;
     buildGround(p);
 
     // Leave the turf smooth under the hall and wherever a prop stands.
-    buildGrassTufts(p, {{kHallLeft - 20, kHallRight + 20}, {180, 232}, {536, 584}, {588, 612}, {640, 656}, {684, 790},
-                        {822, 962}, {994, 1010}});
+    buildGrassTufts(p, {{kHallLeft - 20, kHallRight + 20}, {1262, 1314}, {536, 584}, {588, 612}, {640, 656}, {684, 790},
+                        {822, 962}, {1396, 1422}});
 
-    buildHall(p, scene.decor);
+    paintCampWall(scene.decor, 40, 1420);
+    buildHall(p, scene);
     buildCampfire(p, scene, 560);
     buildBrazier(p, scene, 648);
-    // The flag marks the far end of the range, where its pole closes off
-    // nothing but empty field.
-    buildRangeFlag(p, 1000);
+    // The flag stands at the end of the camp, past the hall.
+    buildRangeFlag(p, 1410);
     paintFence(scene.decor, 800, 992);
-    paintFence(scene.decor, 96, 216);
-
-    // Lantern glow inside the hall (the lantern itself is painted decor).
-    scene.lights.push_back(Light{static_cast<float>(kHallMid), 210.0f, 62.0f, 70, 46, 16});
+    paintFence(scene.decor, 1256, 1376);
 
     const float g = static_cast<float>(kGroundY);
-    placeLog(p, 196.0f, g, 18);
-    placeLog(p, 216.0f, g, 18);
-    placeLog(p, 206.0f, g - 5.0f, 18);
+    placeLog(p, 1276.0f, g, 18);
+    placeLog(p, 1296.0f, g, 18);
+    placeLog(p, 1286.0f, g - 5.0f, 18);
     placeLog(p, 600.0f, g, 20);
     placeChest(p, 702.0f, g);
     placeBarrel(p, 742.0f, g);
@@ -566,13 +657,46 @@ void buildScene(Engine& engine, Scene& scene) {
     placeBench(p, 908.0f, g);
     placeHayBale(p, 944.0f, g);
 
-    scene.playerStartX = 616.0f;
-    scene.horseStartX = 684.0f;
+    // Fires and lights were placed in camp coordinates too.
+    for (FireSource& f : scene.fires) {
+        f.x0 += kCampX;
+        f.x1 += kCampX;
+        f.y0 += kCampY;
+        f.y1 += kCampY;
+    }
+    for (Light& l : scene.lights) {
+        l.x += kCampX;
+        l.y += kCampY;
+        l.fx0 += kCampX;
+        l.fx1 += kCampX;
+        l.fy0 += kCampY;
+        l.fy1 += kCampY;
+        if (l.checkX >= 0) {
+            l.checkX += kCampX;
+            l.checkY += kCampY;
+        }
+    }
+
+    scene.playerStartX = kCampX + 616.0f;
+    scene.horseStartX = kCampX + 684.0f;
 }
 
 // ---------------------------------------------------------------------------
 // Backdrops
 // ---------------------------------------------------------------------------
+
+namespace {
+// Smooth 1-D noise in -1..1 that repeats every 960 cells (the middle layer's width).
+float wave1(int x, float wavelength, uint32_t seed) {
+    const int period = static_cast<int>(std::lround(960.0f / wavelength));
+    float u = static_cast<float>(x) / wavelength;
+    int i = static_cast<int>(std::floor(u));
+    float f = u - static_cast<float>(i);
+    f = f * f * (3.0f - 2.0f * f);
+    float a = noise2(((i % period) + period) % period, 0, seed), b = noise2((((i + 1) % period) + period) % period, 0, seed);
+    return (a + (b - a) * f) * 2.0f - 1.0f;
+}
+}  // namespace
 
 void paintBackdrops(Canvas& sky, Canvas& farLayer, Canvas& midLayer) {
     // --- Sky: hazy dusk with a pale sun ---------------------------------------
@@ -632,27 +756,18 @@ void paintBackdrops(Canvas& sky, Canvas& farLayer, Canvas& midLayer) {
     }
     farLayer.rect(0, 182, farLayer.w, farLayer.h - 182, rgb(108, 114, 128));
 
-    // --- Middle layer: bushes and a dry-stone wall behind the camp ------------
+    // --- Middle layer: bushes and low trees ------------------------------------
     midLayer.clear(0);
     for (int i = 0; i < 16; ++i) {
         int cx = static_cast<int>(i * midLayer.w / 16 + noise2(i, 5, 131) * 30.0f);
         if (noise2(i, 6, 132) < 0.45f) continue;
         treeMass(midLayer, cx, 182, 10 + static_cast<int>(noise2(i, 7, 133) * 16.0f), rgb(74, 84, 82), 134 + i);
     }
-    const int wallTop = 174;
-    for (int y = wallTop; y < midLayer.h; ++y) {
-        for (int x = 0; x < midLayer.w; ++x) {
-            int row = (y - wallTop) / 6, ly = (y - wallTop) % 6;
-            int width = 9 + (row * 5 % 4);
-            int shifted = x + static_cast<int>(noise2(row, 9, 141) * 9.0f);
-            int stone = shifted / width, lx = shifted % width;
-            // Ragged top: some stones of the first row are missing.
-            if (row == 0 && noise2(stone, 0, 142) < 0.3f) continue;
-            bool joint = lx == 0 || ly == 0;
-            uint32_t base = rgb(86, 88, 96);
-            float k = joint ? 0.62f : 0.86f + 0.3f * noise2(stone, row, 143) + (ly == 1 ? 0.1f : 0.0f);
-            midLayer.set(x, y, scaled(base, k));
-        }
+    // A low, unbroken line of scrub under them, so they read as a treeline
+    // from any height.
+    for (int x = 0; x < midLayer.w; ++x) {
+        int top = 196 + static_cast<int>(wave1(x, 40.0f, 135) * 5.0f + wave1(x, 13.0f, 136) * 2.0f);
+        midLayer.rect(x, top, 1, midLayer.h - top, rgb(74, 84, 82));
     }
 }
 
