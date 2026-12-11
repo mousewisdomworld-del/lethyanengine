@@ -91,6 +91,8 @@ if(LETHYAN_BUILD_GAME)
   add_executable(lethyan_game WIN32
     game/main.cpp
     game/game.cpp
+    game/hud.cpp
+    game/inventory.cpp
     game/rig.cpp
     game/scene.cpp)
   target_link_libraries(lethyan_game PRIVATE lethyan SDL3::SDL3)
@@ -115,6 +117,8 @@ if(LETHYAN_BUILD_TESTS)
   add_executable(lethyan_game_tests
     tests/game_tests.cpp
     game/game.cpp
+    game/hud.cpp
+    game/inventory.cpp
     game/rig.cpp
     game/scene.cpp)
   target_link_libraries(lethyan_game_tests PRIVATE lethyan)

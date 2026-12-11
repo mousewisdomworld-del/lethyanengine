@@ -35,21 +35,37 @@ an installed SDL3 is used if CMake finds one.
 
 ## Game demo
 
-A small side-view camp at dusk. The hall, the campfire, the torch, the flag
+A small side-view camp at dusk. The hall, the campfire, the brazier, the flag
 and every prop are made of engine cells, so they are part of the simulation:
 the vial's water runs down the thatch, dousing the campfire raises steam and
 dims its light, and barrels, crates, the chest, the bench and the archery
 target are rigid bodies that can be knocked about.
 
+They are also solid. The rider and the horse collide with the hall's walls,
+the brazier and every prop, and can stand on them; walking into a loose prop
+leans on it and shoves it along. The chest is the one exception: it can be
+walked through. The hall has no way in: burn or blow a hole in it.
+
 | Input | Action |
 | --- | --- |
 | `A` / `D` or arrows | Walk, or ride when mounted |
 | `Shift` | Run / gallop |
+| `Space` | Jump (the horse jumps when ridden) |
 | `E` | Get on or off the horse (stand next to it to mount) |
-| Left mouse or `J` | Swing the sword |
-| Right mouse or `K` | Throw a vial of water; with the mouse it lands where you click |
+| Mouse wheel | Pick a hotbar slot |
+| Left mouse or `J` | Use the item in hand: swing the sword, throw the vial at the pointer, or hold to draw the bow and let go to shoot |
+| `I` | Open or close the inventory |
 | `R` | Start over |
 | `Esc` | Quit |
+
+**Inventory.** Like Minecraft's: nine hotbar slots along the bottom of the
+screen, see-through while you play, and three rows of storage that show when
+the inventory is open (`I`). With it open, hover over an item for a short
+description, and drag items between slots. Dropping arrows on the bow loads
+that kind of arrow into it (the stack stays where it was); the bow's slot shows
+which kind is loaded and how many are left. The rider starts with a sword, a
+bow and a water vial on the hotbar, and regular, fire and bomb arrows in
+storage. Vials never run out; arrows do.
 
 - **Rider and horse** are animated procedurally (`game/rig.cpp`): no sprites or
   stored frames. Limbs are placed each tick by two-bone inverse kinematics
@@ -61,6 +77,11 @@ target are rigid bodies that can be knocked about.
 - **The vial** shatters when it hits anything hard (terrain, powder, a rigid
   body) above a small speed: its water and glass become ordinary cells. Liquid
   does not break it.
+- **The bow** shoots further the longer it is drawn. Arrows fly under gravity
+  and lodge in whatever they hit, props included (they move with the prop).
+  Fire arrows set wood, straw and cloth burning where they hit. Bomb arrows
+  explode on impact: the crater is deeper in earth than in stone, debris flies
+  out as particles, nearby props are thrown and flammable things catch.
 - The far wall of the hall, the fence, and the backdrop layers are painted
   scenery. Everything else on screen is simulated.
 
@@ -173,7 +194,8 @@ engine/
   app/         the sandbox and its starting scene
   engine.h     Engine: owns and steps everything
 game/          the game demo: Game (rules), rig (procedural animation),
-               scene (the camp), canvas (software drawing), main (window)
+               scene (the camp), inventory and hud (items, hotbar, font),
+               canvas (software drawing), main (window)
 data/          materials.ini
 demo/          prebuilt Windows executables
 tests/         headless tests for the engine and for the game

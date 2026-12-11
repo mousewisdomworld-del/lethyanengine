@@ -1,9 +1,13 @@
 // Lethyan Engine game demo: a rider, a horse and a camp made of simulated pixels.
 //
 //   A / D or arrows   walk, or ride when mounted        Shift  run / gallop
+//   Space             jump (the horse jumps when mounted)
 //   E                 get on or off the horse (stand next to it to mount)
-//   Left mouse or J   swing the sword
-//   Right mouse or K  throw a vial of water (the mouse aims it)
+//   Mouse wheel       pick a hotbar slot: sword, bow, water vial...
+//   Left mouse or J   use it: swing the sword, throw the vial at the pointer,
+//                     or hold to draw the bow and let go to shoot
+//   I                 open the inventory: hover for details, drag to move,
+//                     drop arrows on the bow to load them
 //   R                 start over                        Esc    quit
 
 #include <algorithm>
@@ -45,7 +49,7 @@ int main(int, char**) {
     }
 
     const char* title =
-        "Lethyan Engine demo  |  A/D move, Shift run  |  E mount  |  Left click: sword  |  Right click: throw vial  |  R restart";
+        "Lethyan Engine demo  |  A/D move, Shift run, Space jump  |  E mount  |  Wheel: pick item, Left click: use  |  I inventory  |  R restart";
     // Open at the largest whole-number scale that fits comfortably on screen.
     int scale = 3;
     SDL_Rect usable;
@@ -82,6 +86,7 @@ int main(int, char**) {
     // Presses are collected between ticks so that none is lost when the
     // display runs faster or slower than the simulation.
     Input pending;
+    float wheel = 0.0f;  // scroll not yet turned into whole slot steps
     bool running = true;
     Uint64 lastTime = SDL_GetTicksNS();
     double accumulator = 0.0;
@@ -95,22 +100,24 @@ int main(int, char**) {
                 switch (event.key.key) {
                     case SDLK_ESCAPE: running = false; break;
                     case SDLK_E: pending.mount = true; break;
-                    case SDLK_J: pending.swing = true; break;
-                    case SDLK_K: pending.throwVial = true; break;
+                    case SDLK_SPACE: pending.jump = true; break;
+                    case SDLK_I: pending.inventory = true; break;
+                    case SDLK_J: pending.use = true; break;
                     case SDLK_R: world = std::make_unique<Game>(materials); break;
                     default: break;
                 }
-            } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
-                // Where in the world was clicked: window -> 480x270 picture -> world.
-                float px = 0.0f, py = 0.0f;
-                SDL_RenderCoordinatesFromWindow(renderer, event.button.x, event.button.y, &px, &py);
-                lethyan::Vec2 camera = world->camera();
-                if (event.button.button == SDL_BUTTON_LEFT) pending.swing = true;
-                else if (event.button.button == SDL_BUTTON_RIGHT) pending.throwVial = true;
-                else continue;
-                pending.aimed = true;
-                pending.aimX = camera.x + px;
-                pending.aimY = camera.y + py;
+            } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT) {
+                pending.use = true;
+                pending.pointerPressed = true;
+            } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && event.button.button == SDL_BUTTON_LEFT) {
+                pending.pointerReleased = true;
+            } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+                // Wheel down picks the next slot to the right, as in Minecraft.
+                float notches = event.wheel.y * (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0f : 1.0f);
+                wheel -= notches;
+                int steps = static_cast<int>(wheel);
+                pending.scroll += steps;
+                wheel -= static_cast<float>(steps);
             }
         }
 
@@ -118,6 +125,18 @@ int main(int, char**) {
         pending.left = keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT];
         pending.right = keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT];
         pending.run = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
+        // Where the pointer is: window -> 480x270 picture.
+        {
+            float wx = 0.0f, wy = 0.0f;
+            SDL_MouseButtonFlags buttons = SDL_GetMouseState(&wx, &wy);
+            float px = 0.0f, py = 0.0f;
+            SDL_RenderCoordinatesFromWindow(renderer, wx, wy, &px, &py);
+            pending.pointerX = px;
+            pending.pointerY = py;
+            pending.pointerInView = (SDL_GetWindowFlags(window) & SDL_WINDOW_MOUSE_FOCUS) && px >= 0.0f && py >= 0.0f &&
+                                    px < Game::kViewW && py < Game::kViewH;
+            pending.useHeld = (buttons & SDL_BUTTON_LMASK) || keys[SDL_SCANCODE_J];
+        }
 
         Uint64 now = SDL_GetTicksNS();
         accumulator = std::min(accumulator + static_cast<double>(now - lastTime) * 1e-9, 4.0 * Game::kTick);
@@ -126,7 +145,9 @@ int main(int, char**) {
             accumulator -= Game::kTick;
             world->update(pending);
             // One-shot actions are used up by the tick that saw them.
-            pending.mount = pending.swing = pending.throwVial = pending.aimed = false;
+            pending.mount = pending.jump = pending.use = pending.inventory = false;
+            pending.pointerPressed = pending.pointerReleased = false;
+            pending.scroll = 0;
         }
 
         world->render(frame);

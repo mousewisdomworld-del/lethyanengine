@@ -562,8 +562,9 @@ void PhysicsWorld::resolveDamage(PixelBody& body) {
         b2Vec2 local{p.x0 + pw * 0.5f - w * 0.5f, p.y0 + ph * 0.5f - h * 0.5f};
         b2Pos point = b2Body_GetWorldPoint(body.id, local);
         b2Vec2 v = b2Body_GetWorldPointVelocity(body.id, point);
-        createBody(pw, ph, std::move(pixels), static_cast<float>(point.x), static_cast<float>(point.y), angle,
-                   Vec2{v.x, v.y}, spin);
+        PixelBody* piece = createBody(pw, ph, std::move(pixels), static_cast<float>(point.x),
+                                      static_cast<float>(point.y), angle, Vec2{v.x, v.y}, spin);
+        if (piece) piece->tag = body.tag;
     }
     body.dead = true;
 }

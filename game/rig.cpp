@@ -168,6 +168,11 @@ void drawHorse(Canvas& canvas, const HorseState& h, Vec2 camera, const GroundFn&
         // Never ask a leg to reach further than it is long.
         gy = std::clamp(gy, leg.hip.y + 6.0f, leg.hip.y + 13.6f);
         leg.foot = Vec2{fx, gy - 0.5f - up * fr.moving};
+        if (h.air > 0.0f) {
+            // Jumping: fore legs fold up under the chest, hind legs trail.
+            Vec2 tucked = leg.fore ? Vec2{leg.hip.x + 3.5f * f, leg.hip.y + 8.0f} : Vec2{leg.hip.x - 5.0f * f, leg.hip.y + 11.0f};
+            leg.foot = Vec2{leg.foot.x + (tucked.x - leg.foot.x) * h.air, leg.foot.y + (tucked.y - leg.foot.y) * h.air};
+        }
         // Fore legs fold forward at the knee, hind legs back at the hock.
         leg.knee = twoBone(leg.hip, leg.foot, 7.0f, 7.0f, leg.fore ? f : -f);
     }
@@ -287,8 +292,18 @@ PersonPose personPose(const PersonState& p) {
     pose.handFront = Vec2{pose.shoulder.x + armSwing * f + 1.0f * f, pose.shoulder.y + 6.0f};
     pose.swordTip = pose.handFront;
     pose.swordOut = false;
+    pose.bowGrip = pose.handFront;
 
-    if (p.swing >= 0.0f) {
+    if (p.held == Held::Bow && p.bowDraw >= 0.0f) {
+        // Bow arm straight out along the aim, string hand pulled back to the cheek.
+        Vec2 dir{std::cos(p.aim), std::sin(p.aim)};
+        Vec2 root{pose.shoulder.x, pose.shoulder.y + 0.5f};
+        pose.handFront = Vec2{root.x + dir.x * 6.5f, root.y + dir.y * 6.5f};
+        float pull = 5.5f - 5.0f * smooth(p.bowDraw);
+        pose.handBack = Vec2{root.x + dir.x * pull - dir.y * 0.5f * f, root.y + dir.y * pull - 0.5f};
+        pose.bowGrip = pose.handFront;
+        pose.swordTip = pose.handFront;
+    } else if (p.swing >= 0.0f) {
         float a = swingAngle(p.swing);
         Vec2 dir{std::cos(a) * f, std::sin(a)};
         pose.handFront = Vec2{pose.shoulder.x + dir.x * 6.0f, pose.shoulder.y + 1.0f + dir.y * 6.0f};
@@ -397,6 +412,39 @@ void drawPerson(Canvas& canvas, const PersonState& p, const PersonPose& pose, Ve
         limb(Vec2{pose.hip.x - 0.5f * f, pose.hip.y}, Vec2{pose.hip.x - 5.0f * f, pose.hip.y + 4.5f}, leather);
         dot(Vec2{pose.hip.x + 0.5f * f, pose.hip.y - 0.5f}, hilt);
     }
+
+    // --- Bow ---------------------------------------------------------------------
+    if (p.held == Held::Bow) {
+        const uint32_t wood = rgb(150, 98, 52), woodDark = rgb(104, 66, 36), string = rgb(222, 216, 198);
+        Vec2 grip = pose.bowGrip;
+        Vec2 dir = p.bowDraw >= 0.0f ? Vec2{std::cos(p.aim), std::sin(p.aim)} : Vec2{f * 0.15f, -0.99f};
+        Vec2 side{-dir.y, dir.x};  // along the limbs
+        float bend = p.bowDraw >= 0.0f ? 1.4f + 2.4f * smooth(p.bowDraw) : 1.4f;
+        if (p.bowDraw < 0.0f) {
+            // Carried low in the bow hand, limbs up and down.
+            dir = Vec2{f, 0.0f};
+            side = Vec2{0.0f, 1.0f};
+        }
+        Vec2 tips[2], mids[2];
+        for (int i = 0; i < 2; ++i) {
+            float s = i ? 1.0f : -1.0f;
+            mids[i] = Vec2{grip.x + side.x * 3.3f * s - dir.x * bend * 0.3f, grip.y + side.y * 3.3f * s - dir.y * bend * 0.3f};
+            tips[i] = Vec2{grip.x + side.x * 6.0f * s - dir.x * bend, grip.y + side.y * 6.0f * s - dir.y * bend};
+        }
+        Vec2 nock = p.bowDraw >= 0.0f ? pose.handBack : Vec2{(tips[0].x + tips[1].x) * 0.5f, (tips[0].y + tips[1].y) * 0.5f};
+        limb(tips[0], nock, string);
+        limb(nock, tips[1], string);
+        if (p.bowDraw >= 0.0f && p.nocked) {
+            Vec2 head{grip.x + dir.x * 2.5f, grip.y + dir.y * 2.5f};
+            limb(nock, head, rgb(156, 112, 66));
+            dot(head, rgb(210, 216, 226));
+        }
+        for (int i = 0; i < 2; ++i) {
+            limb(grip, mids[i], wood);
+            limb(mids[i], tips[i], i ? woodDark : wood);
+        }
+    }
+    if (p.vialInHand) drawVial(canvas, pose.handFront.x, pose.handFront.y - 2.0f, 0.0f, camera);
 
     // --- Sword arm --------------------------------------------------------------
     {

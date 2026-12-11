@@ -89,8 +89,8 @@ struct Sprite {
         }
     }
     // Drops the body so that its bottom edge rests at `groundY`, centred on cx.
-    void place(Engine& engine, float cx, float groundY) {
-        engine.physics().createBody(w, h, px, cx, groundY - h * 0.5f);
+    PixelBody* place(Engine& engine, float cx, float groundY) {
+        return engine.physics().createBody(w, h, px, cx, groundY - h * 0.5f);
     }
 };
 
@@ -344,23 +344,29 @@ void buildCampfire(Painter& p, Scene& scene, int cx) {
     scene.lights.push_back(light);
 }
 
-void buildTorch(Painter& p, Scene& scene, int x) {
+// A fire basket on a short iron stand, low enough to jump over.
+void buildBrazier(Painter& p, Scene& scene, int x) {
     MaterialId iron = p.id("iron"), ember = p.id("ember");
-    const int g = kGroundY, top = g - 50;
-    clearTurf(p, x - 3, x + 4);
-    p.fill(x, top + 2, x + 1, g - 1, iron, [x](int px, int py) { return noiseShade(px, py / 3, px == x ? 150 : 100, 20, 81); });
-    p.fill(x - 2, top, x + 3, top + 1, iron, [](int px, int py) { return noiseShade(px, py, 150, 24, 82); });
-    p.put(x - 3, top - 1, iron, 160);
-    p.put(x + 4, top - 1, iron, 160);
-    p.fill(x - 1, top - 2, x + 2, top - 1, ember, [](int px, int py) { return 170 + static_cast<int>(noise2(px, py, 83) * 80.0f); });
+    const int g = kGroundY;
+    clearTurf(p, x - 5, x + 6);
+    auto metal = [](int px, int py) { return noiseShade(px, py, 130, 26, 81); };
+    p.fill(x - 2, g - 1, x + 3, g - 1, iron, metal);                                                   // foot
+    p.fill(x, g - 14, x + 1, g - 2, iron, [x](int px, int py) { return noiseShade(px, py / 3, px == x ? 150 : 100, 20, 81); });
+    p.fill(x - 2, g - 15, x + 3, g - 15, iron, metal);                                                 // basket
+    p.fill(x - 3, g - 16, x + 4, g - 16, iron, metal);
+    for (int y = g - 18; y <= g - 17; ++y) {
+        p.put(x - 4, y, iron, 160);
+        p.put(x + 5, y, iron, 160);
+    }
+    p.fill(x - 3, g - 18, x + 4, g - 17, ember, [](int px, int py) { return 170 + static_cast<int>(noise2(px, py, 83) * 80.0f); });
 
-    scene.fires.push_back(FireSource{x - 1, top - 5, x + 2, top - 3, 2.0f});
-    Light light{x + 0.5f, top - 5.0f, 56.0f, 96, 54, 16};
+    scene.fires.push_back(FireSource{x - 2, g - 22, x + 3, g - 19, 3.0f});
+    Light light{x + 0.5f, g - 22.0f, 60.0f, 96, 54, 16};
     light.fromFire = true;
-    light.fx0 = x - 4;
-    light.fy0 = top - 26;
-    light.fx1 = x + 5;
-    light.fy1 = top - 1;
+    light.fx0 = x - 5;
+    light.fy0 = g - 44;
+    light.fx1 = x + 6;
+    light.fy1 = g - 17;
     scene.lights.push_back(light);
 }
 
@@ -393,7 +399,7 @@ void placeChest(Painter& p, float cx, float groundY) {
     s.fill(w / 2 - 1, 4, w / 2, 6, gold, [](int, int y) { return y == 4 ? 220 : 140; });  // lock
     s.erase(0, 0);
     s.erase(w - 1, 0);
-    s.place(p.engine, cx, groundY);
+    if (PixelBody* body = s.place(p.engine, cx, groundY)) body->tag = kChestTag;
 }
 
 void placeBarrel(Painter& p, float cx, float groundY) {
@@ -533,12 +539,14 @@ void buildScene(Engine& engine, Scene& scene) {
 
     // Leave the turf smooth under the hall and wherever a prop stands.
     buildGrassTufts(p, {{kHallLeft - 20, kHallRight + 20}, {180, 232}, {536, 584}, {588, 612}, {640, 656}, {684, 790},
-                        {822, 962}});
+                        {822, 962}, {994, 1010}});
 
     buildHall(p, scene.decor);
     buildCampfire(p, scene, 560);
-    buildTorch(p, scene, 648);
-    buildRangeFlag(p, 834);
+    buildBrazier(p, scene, 648);
+    // The flag marks the far end of the range, where its pole closes off
+    // nothing but empty field.
+    buildRangeFlag(p, 1000);
     paintFence(scene.decor, 800, 992);
     paintFence(scene.decor, 96, 216);
 
@@ -558,8 +566,8 @@ void buildScene(Engine& engine, Scene& scene) {
     placeBench(p, 908.0f, g);
     placeHayBale(p, 944.0f, g);
 
-    scene.playerStartX = 612.0f;
-    scene.horseStartX = 676.0f;
+    scene.playerStartX = 616.0f;
+    scene.horseStartX = 684.0f;
 }
 
 // ---------------------------------------------------------------------------

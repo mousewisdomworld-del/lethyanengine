@@ -11,7 +11,10 @@ inline constexpr int kWorldW = 1280;  // 20 chunks
 inline constexpr int kWorldH = 320;   // 5 chunks
 inline constexpr int kGroundY = 250;  // top of the ground in the camp
 
-// A place where fire keeps being fed into the simulation (campfire, torch).
+// PixelBody::tag of the chest: the one prop the rider walks through.
+inline constexpr uint32_t kChestTag = 1;
+
+// A place where fire keeps being fed into the simulation (campfire, brazier).
 // The flames themselves are ordinary fire cells: they rise, give off smoke,
 // heat what they touch and can be put out for a moment by water.
 struct FireSource {
@@ -39,7 +42,7 @@ struct Scene {
 };
 
 // Creates the world's chunks and builds the camp into them: ground, hall,
-// campfire, torch and all the loose props.
+// campfire, brazier and all the loose props.
 void buildScene(lethyan::Engine& engine, Scene& scene);
 
 // Far and middle backdrop layers (sky is drawn separately). Both tile

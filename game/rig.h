@@ -27,6 +27,7 @@ struct HorseState {
     float gait = 0;        // 0 walk, 1 trot, 2 gallop, blended in between
     float time = 0;        // seconds, drives breathing and the tail
     float headDip = 0;     // 0..1, lowers the head to graze
+    float air = 0;         // 0..1, legs tucked up for a jump
     bool ridden = false;
 };
 
@@ -43,6 +44,9 @@ void drawHorse(Canvas& canvas, const HorseState& horse, Vec2 camera, const Groun
 
 // --- Rider ---------------------------------------------------------------------
 
+// What the rider has in hand.
+enum class Held { None, Sword, Bow, Vial };
+
 struct PersonState {
     float x = 0, y = 0;    // on foot: ground point under the body. Mounted: the saddle.
     int facing = 1;
@@ -53,6 +57,11 @@ struct PersonState {
     float time = 0;
     float swing = -1;      // 0..1 while swinging the sword, negative otherwise
     float throwing = -1;   // 0..1 while throwing, negative otherwise
+    Held held = Held::Sword;
+    float bowDraw = -1;    // 0..1 while drawing the bow, negative otherwise
+    float aim = 0;         // direction of the drawn bow, radians in world space
+    bool nocked = false;   // an arrow on the string
+    bool vialInHand = false;
     Vec2 cape[4];          // trailing cloth, simulated by the game
 };
 
@@ -61,6 +70,7 @@ struct PersonPose {
     Vec2 handFront, handBack;
     Vec2 swordTip;
     bool swordOut = false;
+    Vec2 bowGrip;          // where an arrow leaves the bow
 };
 
 float personStrideLength(float speed);

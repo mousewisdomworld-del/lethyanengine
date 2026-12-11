@@ -39,6 +39,10 @@ struct PixelBody {
     bool stamped = false;
     float stampX = 0, stampY = 0, stampCos = 1, stampSin = 0;
 
+    // Free for the application to label bodies with. Pieces of a body that
+    // breaks apart keep the label of the body they came from.
+    uint32_t tag = 0;
+
     bool damaged = false;  // the simulation destroyed some of its pixels
     bool dead = false;
     int submerged = 0;     // stamped pixels below the liquid surface
