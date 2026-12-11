@@ -1,0 +1,146 @@
+# Lethyan Engine
+
+A pixel-physics engine in C++20 in the style of Noita's "Falling Everything":
+every pixel of the world is a simulated cell of some material, materials react
+with each other through a few generic rules, and rigid bodies made of pixels
+live in the same grid.
+
+## Build
+
+Needs CMake 3.22+, a C++20 compiler and git. Box2D and SDL3 are downloaded by
+CMake on the first configure.
+
+```
+cmake -S . -B build
+cmake --build build --config Release
+```
+
+This produces:
+
+- `lethyan_sandbox` – the interactive sandbox (needs a display)
+- `lethyan_tests` – headless behaviour tests (`ctest --test-dir build` or run it directly)
+
+Options: `-DLETHYAN_BUILD_APP=OFF` skips the sandbox and SDL3,
+`-DLETHYAN_BUILD_TESTS=OFF` skips the tests. On Linux, SDL3 needs the usual
+X11 or Wayland development packages; an installed SDL3 is used if CMake finds one.
+
+## Sandbox controls
+
+| Input | Action |
+| --- | --- |
+| Left mouse | Paint the selected material |
+| Right mouse | Erase (also carves rigid bodies) |
+| Mouse wheel | Brush size |
+| `1`-`9`, `0`, `[`, `]` | Select material |
+| `B` / `N` / `M` | Drop a wood crate / steel block / rock block at the cursor |
+| `Space` | Pause |
+| `R` | Reset the scene |
+| Arrows or `WASD` | Move the camera |
+| `Esc` | Quit |
+
+The window title shows the selected material, frame rate, simulation time per
+tick and how many chunks are awake.
+
+## How it works
+
+**World** (`engine/world`). A sparse map of 64x64 chunks of 8-byte cells
+(material, flags, lifetime, velocity, temperature, shade). Each chunk keeps a
+dirty rectangle: only cells inside it are simulated, and anything that changes
+wakes its surroundings. A settled world costs nothing.
+
+**Materials** (`engine/materials`, `data/materials.ini`). A material is a row
+of numbers: phase, density, heat conduction, the temperatures at which it
+turns into something else, how it burns, how long it lives. A reaction table
+says what happens when two materials touch. There is no per-material code.
+
+**Cell simulation** (`engine/sim/cell_sim.cpp`). One generic update per cell:
+
+- *Movement by phase and density.* Powders fall and pile, liquids fall and
+  spread, gases rise. A cell may swap with a lighter fluid in its way, which is
+  all it takes for sand to sink in water, oil to float and steam to bubble up.
+- *Heat.* Cells exchange heat with their neighbours and change phase at their
+  thresholds. Lava boiling water into steam while freezing to rock, ice
+  melting, steam condensing and raining back down are all this one rule.
+- *Fire.* Flammable cells ignite when hot enough and next to air, heat up,
+  give off flames and burn down to residue. Covered or submerged, they go out.
+- *Reactions.* Whatever the table lists, for example acid eating rock.
+
+Chunks are updated in four checkerboard passes. A cell never reaches further
+than half a chunk in one tick, so all chunks of a pass run on separate threads
+without locking cells, and the result is the same on any number of threads.
+
+**Free particles** (`engine/sim/particles.cpp`). Cells that are thrown (splashes,
+crumbling bodies) leave the grid, fly ballistically and are written back where
+they land.
+
+**Rigid bodies** (`engine/physics`). A body is a bitmap of cells plus a Box2D
+body. Its collider is traced from the bitmap: outline (pixel-edge tracing),
+simplification (Douglas-Peucker), triangles (ear clipping). Every tick:
+
+1. Read back what the simulation did to the body's cells. Pixels that burned,
+   dissolved or were dug out are removed; the collider is re-traced, and a
+   body cut in two becomes two bodies.
+2. Re-trace terrain colliders (chain shapes per chunk) where terrain changed
+   near a body. Bodies collide with solid terrain and with powder.
+3. Step Box2D.
+4. Stamp each body that moved into the grid at its new position, as cells the
+   simulation treats as solid. Liquid in the way is moved to the surface next
+   to the body, or thrown up as a splash if the body is fast. Bodies float or
+   sink by comparing their density with the liquid they sit in.
+
+**Rendering** (`engine/render`). One texture per chunk; only the dirty
+rectangle of a chunk is converted and uploaded. The engine library itself has
+no graphics dependency, only the sandbox uses SDL3.
+
+`Engine` (`engine/engine.h`) owns all of this and runs it in order;
+`Engine::step()` is one fixed 1/60 s tick.
+
+## Using the engine
+
+```cpp
+#include "engine/engine.h"
+using namespace lethyan;
+
+MaterialTable materials;
+std::string error;
+if (!materials.loadFromFile("data/materials.ini", &error)) { /* report error */ }
+
+Engine engine(materials);
+engine.world().ensureRegion(RectI{0, 0, 639, 383});          // create chunks
+engine.world().paint(100, 50, materials.find("sand"));        // place a cell
+engine.physics().createBox(200, 40, 24, 16, materials.find("wood"));
+
+engine.step();                                                // once per 1/60 s
+```
+
+To add a material, add a `[material name]` section to `data/materials.ini`;
+the file documents every field.
+
+## Layout
+
+```
+engine/
+  core/        types, RNG, job system
+  world/       Cell, Chunk, World
+  materials/   MaterialDef, reactions, the .ini loader
+  sim/         CellSim (the cellular automaton), ParticleSystem
+  physics/     contour tracing, PhysicsWorld (Box2D, pixel bodies, terrain colliders)
+  render/      cell colours, ChunkRenderer (SDL3)
+  app/         the sandbox and its starting scene
+  engine.h     Engine: owns and steps everything
+data/          materials.ini
+tests/         headless tests
+```
+
+## Known limits
+
+- Liquids have no pressure. They level out by flowing along their surface, so
+  water does not rise through a U-shaped pipe.
+- Terrain is static: a wooden roof whose supports burn away stays in the air.
+  Only rigid bodies fall.
+- Powder lying on top of a rigid body does not collide with other bodies.
+- The world only simulates chunks that have been created with
+  `World::ensureRegion`; there is no streaming or saving yet. Anything that
+  leaves the created region is gone.
+- Fast grid cells top out at 8 cells per tick; anything faster has to be a
+  particle or a body.
