@@ -20,6 +20,10 @@ This produces:
 - `lethyan_sandbox` – the interactive sandbox (needs a display)
 - `lethyan_tests` – headless behaviour tests (`ctest --test-dir build` or run it directly)
 
+The sandbox has the default materials built in, so the executable runs on its
+own. A `data/materials.ini` next to it takes precedence, which lets you change
+materials without rebuilding.
+
 Options: `-DLETHYAN_BUILD_APP=OFF` skips the sandbox and SDL3,
 `-DLETHYAN_BUILD_TESTS=OFF` skips the tests. On Linux, SDL3 needs the usual
 X11 or Wayland development packages; an installed SDL3 is used if CMake finds one.

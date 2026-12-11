@@ -56,11 +56,20 @@ if(LETHYAN_BUILD_APP)
     FetchContent_MakeAvailable(SDL3)
   endif()
 
-  add_executable(lethyan_sandbox
+  # Build data/materials.ini into the sandbox so the executable also runs
+  # without the data folder beside it.
+  file(READ ${CMAKE_CURRENT_SOURCE_DIR}/data/materials.ini LETHYAN_MATERIALS_TEXT)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS data/materials.ini)
+  configure_file(engine/app/embedded_materials.h.in
+                 ${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_materials.h @ONLY)
+
+  # WIN32: a windowed program on Windows, with no console window behind it.
+  add_executable(lethyan_sandbox WIN32
     engine/app/main.cpp
     engine/app/demo_scene.cpp
     engine/render/chunk_renderer.cpp)
   target_link_libraries(lethyan_sandbox PRIVATE lethyan SDL3::SDL3)
+  target_include_directories(lethyan_sandbox PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
   target_compile_definitions(lethyan_sandbox PRIVATE
     LETHYAN_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
   add_custom_command(TARGET lethyan_sandbox POST_BUILD

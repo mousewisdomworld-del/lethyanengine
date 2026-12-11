@@ -17,6 +17,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
+#include "embedded_materials.h"
 #include "engine/app/demo_scene.h"
 #include "engine/engine.h"
 #include "engine/render/chunk_renderer.h"
@@ -44,8 +45,14 @@ bool loadMaterials(MaterialTable& table) {
             return false;
         }
     }
-    SDL_Log("materials.ini not found (looked next to the executable and in ./data)");
-    return false;
+    // No file anywhere: use the copy built into the executable.
+    MaterialTable builtIn;
+    if (!builtIn.loadFromString(kEmbeddedMaterials, &error)) {
+        SDL_Log("built-in materials: %s", error.c_str());
+        return false;
+    }
+    table = std::move(builtIn);
+    return true;
 }
 
 std::unique_ptr<Engine> makeEngine(const MaterialTable& materials) {
