@@ -96,13 +96,35 @@ if(LETHYAN_BUILD_GAME)
     game/inventory.cpp
     game/rig.cpp
     game/scene.cpp
-    game/terrain.cpp)
+    game/terrain.cpp
+    game/lighting.cpp
+    game/buildings.cpp)
   target_link_libraries(lethyan_game PRIVATE lethyan SDL3::SDL3)
   target_include_directories(lethyan_game PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
   if(MSVC)
     target_compile_options(lethyan_game PRIVATE /W4)
   else()
     target_compile_options(lethyan_game PRIVATE -Wall -Wextra)
+  endif()
+
+  # The building review: the same game on a street of the city buildings.
+  add_executable(lethyan_building_review WIN32
+    game/main.cpp
+    game/game.cpp
+    game/hud.cpp
+    game/inventory.cpp
+    game/rig.cpp
+    game/scene.cpp
+    game/terrain.cpp
+    game/lighting.cpp
+    game/buildings.cpp)
+  target_compile_definitions(lethyan_building_review PRIVATE LETHYAN_REVIEW)
+  target_link_libraries(lethyan_building_review PRIVATE lethyan SDL3::SDL3)
+  target_include_directories(lethyan_building_review PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
+  if(MSVC)
+    target_compile_options(lethyan_building_review PRIVATE /W4)
+  else()
+    target_compile_options(lethyan_building_review PRIVATE -Wall -Wextra)
   endif()
 endif()
 
@@ -123,7 +145,9 @@ if(LETHYAN_BUILD_TESTS)
     game/inventory.cpp
     game/rig.cpp
     game/scene.cpp
-    game/terrain.cpp)
+    game/terrain.cpp
+    game/lighting.cpp
+    game/buildings.cpp)
   target_link_libraries(lethyan_game_tests PRIVATE lethyan)
   target_compile_definitions(lethyan_game_tests PRIVATE
     LETHYAN_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data"

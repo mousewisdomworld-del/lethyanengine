@@ -1,8 +1,13 @@
 // Lethyan Engine game demo: a rider, a horse and a camp made of simulated pixels.
+// Built with LETHYAN_REVIEW defined, it is the building review instead: a
+// street of the Ordaran and Levencord buildings under their skylines.
 //
 //   A / D or arrows   walk, or ride when mounted        Shift  run / gallop
 //   Space             jump (the horse jumps when mounted)
-//   E                 get on or off the horse (stand next to it to mount)
+//   E                 open or close the door in reach; otherwise get on or
+//                     off the horse (stand next to it to mount)
+//   W / Up            held while walking into the foot of a stair: climb it
+//   S / Down          held on a stair: drop off it
 //   Mouse wheel       pick a hotbar slot: sword, bow, water vial...
 //   Left mouse or J   use it: swing the sword, throw the vial at the pointer,
 //                     or hold to draw the bow and let go to shoot
@@ -48,8 +53,16 @@ int main(int, char**) {
         return 1;
     }
 
+#ifdef LETHYAN_REVIEW
+    // The building review: a street of the city buildings, not the demo.
+    const Game::Layout layout = Game::Layout::Review;
     const char* title =
-        "Lethyan Engine demo  |  A/D move, Shift run, Space jump  |  E mount  |  Wheel: pick item, Left click: use  |  I inventory  |  R restart";
+        "Lethyan building review  |  A/D move, Shift run, Space jump  |  W at the foot of stairs: climb, S: drop off  |  E: open/close door  |  R restart";
+#else
+    const Game::Layout layout = Game::Layout::World;
+    const char* title =
+        "Lethyan Engine demo  |  A/D move, Shift run, Space jump  |  E door / mount  |  W climb stairs  |  Wheel: pick item, Left click: use  |  I inventory  |  R restart";
+#endif
     // Open at the largest whole-number scale that fits comfortably on screen.
     int scale = 3;
     SDL_Rect usable;
@@ -80,7 +93,7 @@ int main(int, char**) {
     }
     SDL_SetTextureScaleMode(screen, SDL_SCALEMODE_NEAREST);
 
-    auto world = std::make_unique<Game>(materials);
+    auto world = std::make_unique<Game>(materials, layout);
     Canvas frame(Game::kViewW, Game::kViewH);
 
     // Presses are collected between ticks so that none is lost when the
@@ -103,7 +116,7 @@ int main(int, char**) {
                     case SDLK_SPACE: pending.jump = true; break;
                     case SDLK_I: pending.inventory = true; break;
                     case SDLK_J: pending.use = true; break;
-                    case SDLK_R: world = std::make_unique<Game>(materials); break;
+                    case SDLK_R: world = std::make_unique<Game>(materials, layout); break;
                     default: break;
                 }
             } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT) {
@@ -125,6 +138,8 @@ int main(int, char**) {
         pending.left = keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT];
         pending.right = keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT];
         pending.run = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
+        pending.up = keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP];
+        pending.down = keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN];
         // Where the pointer is: window -> 480x270 picture.
         {
             float wx = 0.0f, wy = 0.0f;

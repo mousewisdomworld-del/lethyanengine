@@ -20,6 +20,7 @@ This produces:
 - `lethyan_game` – the game demo: a rider and a horse in a camp built out of simulated pixels
 - `lethyan_sandbox` – the interactive sandbox for painting materials
 - `lethyan_tests`, `lethyan_game_tests` – headless behaviour tests (`ctest --test-dir build`, or run them directly)
+- `lethyan_building_review` – the building review: a street of the city buildings to walk through (not the demo)
 - `lethyan_building_catalog` – renders the city building catalog to `catalog/ordaran.png` and `catalog/levencord.png` (not part of the game)
 
 Both windowed programs have their materials built in, so each executable runs
@@ -27,7 +28,8 @@ on its own. For the sandbox, a `data/materials.ini` next to it takes
 precedence, which lets you change materials without rebuilding.
 
 Prebuilt Windows executables are in `demo/`: `LethyanGameDemo.exe` and
-`LethyanEngineDemo.exe` (the sandbox).
+`LethyanEngineDemo.exe` (the sandbox), and in `review/`:
+`LethyanBuildingReview.exe`.
 
 Options: `-DLETHYAN_BUILD_GAME=OFF` and `-DLETHYAN_BUILD_APP=OFF` skip the game
 and the sandbox (and SDL3, if both are off), `-DLETHYAN_BUILD_TESTS=OFF` skips
@@ -40,7 +42,7 @@ The world runs 16384 cells from end to end, after the sketch of it: the sea
 and the port of Ordaran on the left (west), a plain and a valley, Mount Miyr
 in the middle with snow on its rocky summit, a long eastern plain, and the
 limestone terraces of Levencord stepping up to the mountains on the right.
-The cities themselves are not built yet (see the building catalog below);
+The cities themselves are not built here yet (see the review street below);
 this is the land. Only a band of chunks around the ground is created; below
 it the world is solid rock. Every slope can be walked and ridden. From the
 camp to Ordaran's harbour takes about 70 seconds at a gallop, 2.6 minutes
@@ -69,7 +71,9 @@ be walked through. The hall has no way in: burn or blow a hole in it.
 | `A` / `D` or arrows | Walk, or ride when mounted |
 | `Shift` | Run / gallop |
 | `Space` | Jump (the horse jumps when ridden) |
-| `E` | Get on or off the horse (stand next to it to mount) |
+| `E` | Open or close a door in reach; otherwise get on or off the horse (stand next to it to mount) |
+| `W` / `Up` (held) | Climb the stairs you are walking into |
+| `S` / `Down` (held) | Drop off the stairs you are on |
 | Mouse wheel | Pick a hotbar slot |
 | Left mouse or `J` | Use the item in hand: swing the sword, throw the vial at the pointer, or hold to draw the bow and let go to shoot |
 | `I` | Open or close the inventory |
@@ -105,18 +109,62 @@ starts with a sword, a bow holding 32 arrows, a water vial, 12 fire arrows and
 - The far wall of the hall, the fence, and the backdrop layers are painted
   scenery. Everything else on screen is simulated.
 
+**Light.** The land is drawn in earthy, muted tones and lit: sky light falls
+down open columns and fades into the ground below the surface, rooms under a
+roof are dim, and fire, burning arrows, explosions, lamps,
+lava and the glowing caps growing in the valley (bioluminescent flora) cast
+bright, coloured light that spreads over everything near them and glows
+softly over the sky behind. Materials give light through `light` and
+`light_power` in their ini section. Light is worked out on a grid of 2x2
+cells over the view each frame (`game/lighting.cpp`).
+
 The game draws a 480x270 picture on the CPU (`Game::render`) and the window
 scales it up by a whole number; `Game` itself has no window or graphics
 dependency, which is what lets `lethyan_game_tests` drive it without a display.
 
-## Building catalog
+## Buildings and the review street
 
-`lethyan_building_catalog` draws the buildings planned for the two cities
-(`game/buildings.cpp`) cell by cell, the way the game will draw them, and
-writes `catalog/ordaran.png` and `catalog/levencord.png`, with the rider beside
-each for scale. They are for review and are not placed in the world yet. In
-the game, their stone will be terrain and their timber and planks rigid
-bodies.
+`game/buildings.cpp` draws the buildings of the two cities in cells, in
+cross-section, as you see the hall: you walk in front of the far wall of each
+room. Every building can be entered:
+
+- **Doors** stand in the side walls at street level (and on the upper floors
+  where a balcony or an outside stair leads to them). Stand by one and press
+  `E` to open or close it; open, the leaf folds back against the jamb. They
+  are wood: burn them or blow them in.
+- **Stairs** go up inside, a flight a storey, switching back. Walk on and you
+  pass under them; hold `W` while walking into the foot of a flight to climb
+  it, and `S` on a flight to drop off it. Each floor has a stairwell.
+- Rooms are furnished on the far wall: tables, beds, shelves, barrels, lamps
+  and lanterns that light the room, and hearths that keep a fire burning.
+
+**Ordaran**, the dark port: a harbour warehouse, a narrow townhouse, a
+merchant's house, a chapel with a bell tower, a domed exchange, the harbour
+light, the pier and crane, and the castle. Dark ashlar below, and timber
+upper floors that are rigid bodies (with the roof, one body standing on the
+stone), steep slate and lead spires.
+
+**Levencord**, after Ostuni, the white city: lime-washed houses with honey
+tufa quoins and door frames, green shutters, flat roof terraces with white
+chimneys and pots, an outside stair, a house built over an alley arch, a
+palazzo with iron balconies, a Romanesque cathedral with a rose window, a bell
+tower, a round tower in the town wall with its gate, and a small domed chapel.
+
+**Skylines.** Behind each city a painted skyline in two layers, scrolling at
+different speeds, makes the street look like part of a larger city: Ordaran's
+castle on its hill over gabled roofs and spires with lamps in the windows, and
+Levencord's white houses stacked up their hill to the cathedral, the town wall
+at its foot.
+
+`lethyan_building_review` (`review/LethyanBuildingReview.exe`) is the same
+game on a street of all sixteen buildings under their skylines: the Ordaran
+pier in its harbour basin and the town on a cobbled quay, then the Levencord
+buildings on a pale paved street. It is a separate program from the demo; the
+demo's world does not have the cities yet.
+
+`lethyan_building_catalog` draws the same buildings flat-lit on two sheets,
+`catalog/ordaran.png` and `catalog/levencord.png`, with the rider beside each
+for scale.
 
 ## Sandbox controls
 
@@ -223,11 +271,13 @@ engine/
   app/         the sandbox and its starting scene
   engine.h     Engine: owns and steps everything
 game/          the game demo: Game (rules), rig (procedural animation),
-               terrain (the world), scene (the camp), inventory and hud
-               (items, hotbar, font), buildings (the city catalog),
-               canvas (software drawing), main (window)
+               terrain (the world), scene (the camp, the review street,
+               city skylines), buildings (the city buildings), lighting,
+               inventory and hud (items, hotbar, font), canvas (software
+               drawing), main (window)
 tools/         building_catalog (renders the catalog) and a small PNG writer
 catalog/       the rendered building catalog
+review/        the building review for Windows
 data/          materials.ini
 demo/          prebuilt Windows executables
 tests/         headless tests for the engine and for the game

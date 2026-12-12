@@ -1,5 +1,6 @@
 #include "game/scene.h"
 
+#include "game/buildings.h"
 #include "game/terrain.h"
 
 #include <algorithm>
@@ -203,7 +204,7 @@ float roofTop(int x) {
     return kRidgeY + std::fabs(static_cast<float>(x - kHallMid)) * (static_cast<float>(kEaveY + 2 - kRidgeY) / (kHallMid - kRoofLeft));
 }
 
-void buildHall(Painter& p, Scene& scene) {
+void buildHall(Painter& p) {
     MaterialId thatch = p.id("thatch"), timber = p.id("timber"), plank = p.id("plank"), stone = p.id("stone");
     MaterialId red = p.id("cloth_red"), cream = p.id("cloth_cream"), blue = p.id("cloth_blue"), gold = p.id("gold");
     MaterialId wall = p.id("wall_plank"), lamp = p.id("lamplight"), iron = p.id("iron");
@@ -340,13 +341,6 @@ void buildHall(Painter& p, Scene& scene) {
 
     p.into = nullptr;
     if (PixelBody* hall = body.placeAt(p.engine, kRoofLeft, kHallTop)) hall->tag = kHallTag;
-
-    // The lantern's glow, for as long as the lantern hangs where it was hung.
-    Light lantern{static_cast<float>(kHallMid), 210.0f, 62.0f, 70, 46, 16};
-    lantern.checkX = kHallMid;
-    lantern.checkY = 209;
-    lantern.checkMaterial = lamp;
-    scene.lights.push_back(lantern);
 }
 
 // ---------------------------------------------------------------------------
@@ -389,13 +383,6 @@ void buildCampfire(Painter& p, Scene& scene, int cx) {
     p.erase(cx + 5, g - 3);
 
     scene.fires.push_back(FireSource{cx - 3, g - 7, cx + 3, g - 4, 8.0f});
-    Light light{static_cast<float>(cx), static_cast<float>(g - 8), 88.0f, 120, 66, 20};
-    light.fromFire = true;
-    light.fx0 = cx - 12;
-    light.fy0 = g - 34;
-    light.fx1 = cx + 12;
-    light.fy1 = g - 1;
-    scene.lights.push_back(light);
 }
 
 // A fire basket on a short iron stand, low enough to jump over.
@@ -415,13 +402,6 @@ void buildBrazier(Painter& p, Scene& scene, int x) {
     p.fill(x - 3, g - 18, x + 4, g - 17, ember, [](int px, int py) { return 170 + static_cast<int>(noise2(px, py, 83) * 80.0f); });
 
     scene.fires.push_back(FireSource{x - 2, g - 22, x + 3, g - 19, 3.0f});
-    Light light{x + 0.5f, g - 22.0f, 60.0f, 96, 54, 16};
-    light.fromFire = true;
-    light.fx0 = x - 5;
-    light.fy0 = g - 44;
-    light.fx1 = x + 6;
-    light.fy1 = g - 17;
-    scene.lights.push_back(light);
 }
 
 // ---------------------------------------------------------------------------
@@ -615,7 +595,6 @@ void paintFence(Canvas& decor, int x0, int x1) {
 
 void buildScene(Engine& engine, Scene& scene) {
     scene.fires.clear();
-    scene.lights.clear();
 
     // The land from end to end.
     Terrain terrain;
@@ -636,7 +615,7 @@ void buildScene(Engine& engine, Scene& scene) {
                         {822, 962}, {1396, 1422}});
 
     paintCampWall(scene.decor, 40, 1420);
-    buildHall(p, scene);
+    buildHall(p);
     buildCampfire(p, scene, 560);
     buildBrazier(p, scene, 648);
     // The flag stands at the end of the camp, past the hall.
@@ -657,24 +636,12 @@ void buildScene(Engine& engine, Scene& scene) {
     placeBench(p, 908.0f, g);
     placeHayBale(p, 944.0f, g);
 
-    // Fires and lights were placed in camp coordinates too.
+    // Fires were placed in camp coordinates too.
     for (FireSource& f : scene.fires) {
         f.x0 += kCampX;
         f.x1 += kCampX;
         f.y0 += kCampY;
         f.y1 += kCampY;
-    }
-    for (Light& l : scene.lights) {
-        l.x += kCampX;
-        l.y += kCampY;
-        l.fx0 += kCampX;
-        l.fx1 += kCampX;
-        l.fy0 += kCampY;
-        l.fy1 += kCampY;
-        if (l.checkX >= 0) {
-            l.checkX += kCampX;
-            l.checkY += kCampY;
-        }
     }
 
     scene.playerStartX = kCampX + 616.0f;
@@ -769,6 +736,461 @@ void paintBackdrops(Canvas& sky, Canvas& farLayer, Canvas& midLayer) {
         int top = 196 + static_cast<int>(wave1(x, 40.0f, 135) * 5.0f + wave1(x, 13.0f, 136) * 2.0f);
         midLayer.rect(x, top, 1, midLayer.h - top, rgb(74, 84, 82));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Buildings
+// ---------------------------------------------------------------------------
+
+void placeBlueprint(Engine& engine, Scene& scene, const Blueprint& bp, int x, int groundY) {
+    World& world = engine.world();
+    const MaterialTable& mats = engine.materials();
+    const MaterialId timber = mats.find("timber"), plank = mats.find("plank"), stairs = mats.find("stairs_wood");
+    const int y0 = groundY - bp.h;
+    auto wooden = [&](int bx, int by) {
+        MaterialId m = bp.at(bx, by).material;
+        return m == timber || m == plank || m == stairs;
+    };
+
+    // Which body each cell goes into: explicit parts first, then every
+    // loose piece of wood (4-connected) a body of its own.
+    std::vector<int> body(size_t(bp.w) * bp.h, -1);
+    int bodies = 0;
+    std::vector<int> partBody(256, -1);
+    for (int by = 0; by < bp.h; ++by) {
+        for (int bx = 0; bx < bp.w; ++bx) {
+            uint8_t part = bp.partAt(bx, by);
+            if (part == 0 || bp.at(bx, by).material == 0) continue;
+            if (partBody[part] < 0) partBody[part] = bodies++;
+            body[size_t(by) * bp.w + bx] = partBody[part];
+        }
+    }
+    for (int by = 0; by < bp.h; ++by) {
+        for (int bx = 0; bx < bp.w; ++bx) {
+            size_t i = size_t(by) * bp.w + bx;
+            if (body[i] >= 0 || bp.partAt(bx, by) != 0 || !wooden(bx, by)) continue;
+            int id = bodies++;
+            std::vector<std::pair<int, int>> stack{{bx, by}};
+            body[i] = id;
+            while (!stack.empty()) {
+                auto [cx, cy] = stack.back();
+                stack.pop_back();
+                const int nx[4] = {cx + 1, cx - 1, cx, cx}, ny[4] = {cy, cy, cy + 1, cy - 1};
+                for (int k = 0; k < 4; ++k) {
+                    if (nx[k] < 0 || ny[k] < 0 || nx[k] >= bp.w || ny[k] >= bp.h) continue;
+                    size_t j = size_t(ny[k]) * bp.w + nx[k];
+                    if (body[j] >= 0 || bp.partAt(nx[k], ny[k]) != 0 || !wooden(nx[k], ny[k])) continue;
+                    body[j] = id;
+                    stack.push_back({nx[k], ny[k]});
+                }
+            }
+        }
+    }
+
+    // Fixed cells straight into the world.
+    for (int by = 0; by < bp.h; ++by) {
+        for (int bx = 0; bx < bp.w; ++bx) {
+            const Cell& cell = bp.at(bx, by);
+            if (cell.material == 0 || body[size_t(by) * bp.w + bx] >= 0) continue;
+            world.setCell(x + bx, y0 + by, cell);
+        }
+    }
+    // Each body from the bounding box of its cells.
+    for (int id = 0; id < bodies; ++id) {
+        int minX = bp.w, minY = bp.h, maxX = -1, maxY = -1;
+        for (int by = 0; by < bp.h; ++by) {
+            for (int bx = 0; bx < bp.w; ++bx) {
+                if (body[size_t(by) * bp.w + bx] != id) continue;
+                minX = std::min(minX, bx);
+                maxX = std::max(maxX, bx);
+                minY = std::min(minY, by);
+                maxY = std::max(maxY, by);
+            }
+        }
+        if (maxX < 0) continue;
+        int w = maxX - minX + 1, h = maxY - minY + 1;
+        std::vector<Cell> px(size_t(w) * h, Cell{});
+        for (int by = minY; by <= maxY; ++by) {
+            for (int bx = minX; bx <= maxX; ++bx) {
+                if (body[size_t(by) * bp.w + bx] == id) px[size_t(by - minY) * w + (bx - minX)] = bp.at(bx, by);
+            }
+        }
+        engine.physics().createBody(w, h, px, x + minX + w * 0.5f, y0 + minY + h * 0.5f);
+    }
+    for (const DoorSpec& d : bp.doors) {
+        Door door;
+        door.x0 = x + d.x;
+        door.y0 = y0 + d.y;
+        door.w = d.w;
+        door.h = d.h;
+        door.hinge = d.hinge;
+        scene.doors.push_back(door);
+    }
+    for (const HearthSpec& hs : bp.hearths) {
+        scene.fires.push_back(FireSource{x + hs.x0, y0 + hs.y0, x + hs.x1, y0 + hs.y1, hs.perTick});
+    }
+}
+
+// ---------------------------------------------------------------------------
+// City skylines
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Drawing on a layer that tiles across: everything wraps round its width.
+struct Tile {
+    Canvas& c;
+    void set(int x, int y, uint32_t col) { c.set(((x % c.w) + c.w) % c.w, y, col); }
+    void rect(int x0, int y0, int w, int h, uint32_t col) {
+        for (int y = y0; y < y0 + h; ++y) {
+            for (int x = x0; x < x0 + w; ++x) set(x, y, col);
+        }
+    }
+    // Columns from `top` down to the bottom of the layer.
+    void column(int x, int top, uint32_t col) {
+        for (int y = std::max(0, top); y < c.h; ++y) set(x, y, col);
+    }
+    // A gable or spire: a triangle on base row `base`, from x0 to x1, peak `peak` rows up.
+    void gable(int x0, int x1, int base, int peak, uint32_t col) {
+        float mid = (x0 + x1) * 0.5f, half = std::max(1.0f, (x1 - x0) * 0.5f);
+        for (int x = x0; x <= x1; ++x) {
+            float d = std::fabs(x + 0.5f - mid) / half;
+            int top = base - static_cast<int>(std::lround((1.0f - d) * peak));
+            for (int y = top; y <= base; ++y) set(x, y, col);
+        }
+    }
+};
+
+uint32_t shadeOf(uint32_t c, float k) {
+    auto ch = [&](int s) { return std::clamp(static_cast<int>(((c >> s) & 255) * k), 0, 255); };
+    return rgb(ch(16), ch(8), ch(0));
+}
+
+// A smooth hill top for a layer, in rows from the top.
+int hillTop(int x, int w, int base, int height, int centre, int halfWidth) {
+    int d = std::abs(((x - centre) % w + w + w / 2) % w - w / 2);
+    float t = std::clamp(1.0f - static_cast<float>(d) / static_cast<float>(halfWidth), 0.0f, 1.0f);
+    t = t * t * (3.0f - 2.0f * t);
+    return base - static_cast<int>(t * static_cast<float>(height));
+}
+
+void paintOrdaran(Skyline& sky) {
+    // Far: the castle on its hill over a haze of roofs and spires.
+    Canvas& far = sky.far;
+    far = Canvas(960, 240, 0);
+    Tile f{far};
+    const uint32_t hill = rgb(70, 74, 92), stone = rgb(80, 84, 104), roof = rgb(64, 68, 88), lit = rgb(226, 160, 86);
+    for (int x = 0; x < far.w; ++x) {
+        int top = hillTop(x, far.w, 214, 92, 480, 300) + static_cast<int>(noise2(x / 9, 0, 501) * 4.0f);
+        f.column(x, top, hill);
+    }
+    // Roofs climbing the hill and along the bottom.
+    for (int i = 0; i < 70; ++i) {
+        int x = static_cast<int>(noise2(i, 1, 502) * far.w);
+        int ground = hillTop(x, far.w, 214, 92, 480, 300) + 6 + static_cast<int>(noise2(i, 2, 503) * 8.0f);
+        int w = 8 + static_cast<int>(noise2(i, 3, 504) * 10.0f), h = 8 + static_cast<int>(noise2(i, 4, 505) * 14.0f);
+        f.rect(x, ground - h, w, h + 30, stone);
+        f.gable(x - 1, x + w, ground - h, w / 2 + 3, roof);
+        if (noise2(i, 5, 506) < 0.5f) f.set(x + w / 2, ground - h + 4, lit);
+    }
+    // Church spires out in the town.
+    for (int cx : {150, 300, 690, 820}) {
+        int ground = hillTop(cx, far.w, 214, 92, 480, 300) + 4;
+        f.rect(cx - 4, ground - 36, 9, 40, stone);
+        f.gable(cx - 5, cx + 5, ground - 36, 34, roof);
+        f.set(cx, ground - 26, lit);
+    }
+    // The castle: curtain wall, towers with cones, the keep with its spire.
+    const int cx = 480, wallTop = hillTop(cx, far.w, 214, 92, 480, 300) - 22;
+    f.rect(cx - 70, wallTop, 141, 40, stone);
+    for (int x = cx - 70; x <= cx + 70; x += 4) f.rect(x, wallTop - 3, 2, 3, stone);
+    for (int tx : {cx - 72, cx - 34, cx + 30, cx + 66}) {
+        f.rect(tx, wallTop - 26, 12, 30, stone);
+        f.gable(tx - 2, tx + 13, wallTop - 26, 22, roof);
+        f.set(tx + 5, wallTop - 14, lit);
+    }
+    f.rect(cx - 14, wallTop - 62, 29, 66, stone);
+    f.gable(cx - 18, cx + 18, wallTop - 62, 52, roof);
+    for (int y = wallTop - 50; y < wallTop - 10; y += 10) f.set(cx, y, lit);
+    f.rect(cx, wallTop - 122, 1, 8, roof);  // the flagpole
+
+    // Near: tall narrow houses with steep gables, chimneys, a chapel spire
+    // and a lead dome, lamps in a few windows.
+    Canvas& near = sky.near;
+    near = Canvas(960, 170, 0);
+    Tile n{near};
+    const uint32_t wall = rgb(50, 52, 66), wallDark = rgb(42, 44, 56), slate = rgb(38, 40, 54), window = rgb(28, 30, 40);
+    const uint32_t lamp = rgb(255, 184, 96), timber = rgb(58, 50, 50);
+    int x = 0, i = 0;
+    while (x < near.w) {
+        int w = 22 + static_cast<int>(noise2(i, 0, 511) * 20.0f);
+        int h = 50 + static_cast<int>(noise2(i, 1, 512) * 56.0f);
+        int top = near.h - h;
+        bool timbered = noise2(i, 2, 513) < 0.4f;
+        n.rect(x, top, w, h, i % 2 ? wall : wallDark);
+        if (timbered) {
+            for (int y = top; y < top + h / 2; y += 8) n.rect(x, y, w, 1, timber);
+            for (int xx = x; xx < x + w; xx += 6) n.rect(xx, top, 1, h / 2, timber);
+        }
+        n.gable(x - 2, x + w + 1, top, w / 2 + 8 + static_cast<int>(noise2(i, 3, 514) * 10.0f), slate);
+        if (noise2(i, 4, 515) < 0.6f) n.rect(x + w - 6, top - 14, 4, 12, wallDark);  // chimney
+        for (int wy = top + 8; wy < near.h - 14; wy += 14) {
+            for (int wx = x + 4; wx < x + w - 4; wx += 8) {
+                bool on = noise2(wx, wy, 516) < 0.22f;
+                n.rect(wx, wy, 3, 5, on ? lamp : window);
+            }
+        }
+        x += w + (noise2(i, 5, 517) < 0.25f ? 4 : 0);
+        ++i;
+    }
+    // A chapel spire and a domed hall standing above the roofs.
+    n.rect(300, near.h - 130, 18, 130, wall);
+    n.gable(296, 321, near.h - 130, 64, slate);
+    n.rect(307, near.h - 112, 4, 10, lamp);
+    n.rect(690, near.h - 96, 60, 96, wallDark);
+    for (int yy = 0; yy < 28; ++yy) {
+        float hw = 30.0f * std::sqrt(std::max(0.0f, 1.0f - (yy / 28.0f) * (yy / 28.0f)));
+        n.rect(720 - static_cast<int>(hw), near.h - 96 - yy, static_cast<int>(hw * 2.0f) + 1, 1, slate);
+    }
+    n.rect(719, near.h - 134, 3, 10, slate);
+}
+
+void paintLevencord(Skyline& sky) {
+    // Far: the white town stacked up its hill, the cathedral on top, the
+    // walls and round towers at the foot.
+    Canvas& far = sky.far;
+    far = Canvas(960, 250, 0);
+    Tile f{far};
+    const uint32_t hill = rgb(150, 146, 128), white = rgb(206, 202, 192), side = rgb(170, 166, 158), dark = rgb(96, 94, 96);
+    const uint32_t tufa = rgb(176, 150, 112), clay = rgb(160, 96, 70), lit = rgb(240, 182, 104);
+    const int centre = 470;
+    for (int x = 0; x < far.w; ++x) f.column(x, hillTop(x, far.w, 236, 120, centre, 330), hill);
+    // Houses all over the hill, the higher ones drawn first so the lower
+    // ones stand in front of them.
+    struct House { int x, ground, w, h, tone; };
+    std::vector<House> houses;
+    for (int i = 0; i < 240; ++i) {
+        int x = centre - 320 + static_cast<int>(noise2(i, 0, 521) * 640.0f);
+        int ground = hillTop(x, far.w, 236, 120, centre, 330) + 4 + static_cast<int>(noise2(i, 1, 522) * 10.0f);
+        houses.push_back({x, ground, 6 + static_cast<int>(noise2(i, 2, 523) * 9.0f), 6 + static_cast<int>(noise2(i, 3, 524) * 8.0f),
+                          static_cast<int>(noise2(i, 4, 525) * 3.0f)});
+    }
+    std::sort(houses.begin(), houses.end(), [](const House& a, const House& b) { return a.ground < b.ground; });
+    const uint32_t tones[3] = {white, rgb(214, 208, 196), rgb(194, 190, 182)};
+    for (size_t i = 0; i < houses.size(); ++i) {
+        const House& hs = houses[i];
+        int top = hs.ground - hs.h;
+        f.rect(hs.x, top, hs.w, hs.h + 12, tones[hs.tone]);
+        f.rect(hs.x + hs.w - 2, top, 2, hs.h + 12, side);
+        f.rect(hs.x, top + hs.h, hs.w, 1, shadeOf(side, 0.85f));
+        for (int k = 0; k < 2; ++k) {
+            if (noise2(static_cast<int>(i), k, 526) < 0.55f) {
+                int wx = hs.x + 1 + static_cast<int>(noise2(static_cast<int>(i), k + 5, 527) * (hs.w - 3));
+                f.rect(wx, top + 2 + k * 3, 1, 2, noise2(static_cast<int>(i), k + 9, 528) < 0.18f ? lit : dark);
+            }
+        }
+        float r = noise2(static_cast<int>(i), 20, 529);
+        if (r < 0.18f) f.gable(hs.x - 1, hs.x + hs.w, top, 3, clay);
+        else if (r < 0.45f) f.rect(hs.x + 1, top - 3, 2, 3, tones[hs.tone]);  // chimney
+    }
+    // The cathedral on the crown of the hill.
+    const int top = hillTop(centre, far.w, 236, 120, centre, 330);
+    f.rect(centre - 26, top - 30, 52, 34, white);
+    f.gable(centre - 28, centre + 28, top - 30, 12, clay);
+    f.rect(centre - 26, top - 44, 14, 48, tufa);
+    f.gable(centre - 26, centre - 13, top - 44, 8, tufa);
+    for (int yy = -4; yy <= 4; ++yy) f.rect(centre - 20 - (4 - std::abs(yy)), top - 36 + yy, 2 * (4 - std::abs(yy)) + 1, 1, dark);
+    f.set(centre - 20, top - 36, lit);
+    f.rect(centre + 18, top - 64, 12, 68, white);
+    f.rect(centre + 20, top - 58, 8, 8, dark);
+    f.gable(centre + 16, centre + 31, top - 64, 14, clay);
+    // The town wall with round towers along the foot of the hill.
+    for (int x = 0; x < far.w; ++x) f.column(x, 222 + (x % 6 < 3 ? -2 : 0), tufa);
+    for (int tx = 30; tx < far.w; tx += 120) {
+        f.rect(tx, 204, 16, 30, tufa);
+        for (int k = 0; k < 16; k += 4) f.rect(tx + k, 201, 2, 3, tufa);
+        f.rect(tx + 12, 206, 3, 24, shadeOf(tufa, 0.8f));
+    }
+
+    // Near: a row of lime-washed houses with flat roofs, parapets, white
+    // chimneys, green shutters, arches over alleys and stairs up the walls.
+    Canvas& near = sky.near;
+    near = Canvas(960, 140, 0);
+    Tile n{near};
+    const uint32_t lime = rgb(220, 214, 202), limeSide = rgb(186, 180, 170), shutter = rgb(64, 98, 78), glass = rgb(58, 60, 70);
+    const uint32_t lamp = rgb(255, 196, 110), step = rgb(198, 190, 176), pot = rgb(168, 98, 66);
+    int x = 0, i = 0;
+    while (x < near.w) {
+        int w = 26 + static_cast<int>(noise2(i, 0, 531) * 26.0f);
+        int h = 36 + static_cast<int>(noise2(i, 1, 532) * 60.0f);
+        int top = near.h - h;
+        n.rect(x, top, w, h, lime);
+        n.rect(x + w - 3, top, 3, h, limeSide);
+        n.rect(x, top - 4, 2, 4, lime);
+        n.rect(x + w - 2, top - 4, 2, 4, lime);
+        n.rect(x, top, w, 1, tufa);
+        if (noise2(i, 2, 533) < 0.7f) {  // chimney with a little hood
+            int cx = x + 4 + static_cast<int>(noise2(i, 3, 534) * (w - 10));
+            n.rect(cx, top - 10, 4, 10, lime);
+            n.rect(cx - 1, top - 11, 6, 1, tufa);
+            n.rect(cx, top - 13, 4, 2, lime);
+        }
+        if (noise2(i, 4, 535) < 0.35f) {  // a tiled roof instead of a terrace
+            n.gable(x - 1, x + w, top, 7, clay);
+        }
+        for (int wy = top + 7; wy < near.h - 18; wy += 16) {
+            for (int wx = x + 5; wx < x + w - 8; wx += 12) {
+                bool on = noise2(wx, wy, 536) < 0.2f;
+                n.rect(wx, wy, 3, 6, on ? lamp : glass);
+                n.rect(wx - 2, wy, 2, 6, shutter);
+                n.rect(wx + 3, wy, 2, 6, shutter);
+            }
+        }
+        // A door with a tufa frame; sometimes an outside stair up the wall.
+        n.rect(x + w / 2 - 2, near.h - 12, 5, 12, rgb(92, 70, 52));
+        n.rect(x + w / 2 - 3, near.h - 13, 7, 1, tufa);
+        if (noise2(i, 5, 537) < 0.35f && h > 50) {
+            for (int k = 0; k < 18; ++k) n.rect(x + 2 + k, near.h - 1 - k, 2, k + 1, step);
+            n.rect(x + 6, near.h - 18, 3, 3, pot);
+        }
+        x += w;
+        if (noise2(i, 6, 538) < 0.3f) {  // an arch over an alley to the next house
+            int aw = 12;
+            n.rect(x, near.h - 46, aw, 46, lime);
+            for (int yy = 0; yy < 30; ++yy) {
+                for (int xx = 0; xx < aw; ++xx) {
+                    float dx = (xx + 0.5f - aw * 0.5f) / (aw * 0.5f - 1.0f), dy = (30 - yy) / 8.0f;
+                    if (yy > 22 || dx * dx + dy * dy <= 1.0f) n.set(x + xx, near.h - 30 + yy, rgb(120, 116, 108));
+                }
+            }
+            x += aw;
+        }
+        ++i;
+    }
+}
+
+}  // namespace
+
+void paintSkyline(Skyline& skyline, const std::string& city) {
+    if (city == "ordaran") paintOrdaran(skyline);
+    else paintLevencord(skyline);
+}
+
+void buildReviewScene(Engine& engine, Scene& scene) {
+    World& world = engine.world();
+    const MaterialTable& mats = engine.materials();
+    auto need = [&](const char* name) {
+        MaterialId m = mats.find(name);
+        if (m == MaterialTable::kNotFound) {
+            std::fprintf(stderr, "review: unknown material '%s'\n", name);
+            std::abort();
+        }
+        return m;
+    };
+    const MaterialId darkstone = need("darkstone"), limestone = need("limestone"), earth = need("earth");
+    const MaterialId rock = need("rock"), water = need("water"), tufa = need("tufa");
+
+    const std::vector<Blueprint> ordaran = ordaranBuildings(mats), levencord = levencordBuildings(mats);
+    const int gap = 28;
+    // Ordaran: the pier in its basin at the west end, then the town.
+    const int groundY = kPlainY;
+    const int pierX = 40, townX = 220;
+    int ordaranEnd = townX;
+    for (const Blueprint& bp : ordaran) {
+        if (bp.name != "Pier and crane") ordaranEnd += bp.w + gap;
+    }
+    const int levencordX = ordaranEnd + 120;
+    int end = levencordX;
+    for (const Blueprint& bp : levencord) end += bp.w + gap;
+    scene.width = end + 100;
+
+    scene.fires.clear();
+    scene.doors.clear();
+    scene.surface.assign(kWorldW, groundY);
+    world.ensureRegion(RectI{0, groundY - 330, scene.width + kChunkSize, groundY + 64});
+
+    auto put = [&](int x, int y, MaterialId m, int shade) {
+        Cell* cell = world.cellPtr(x, y);
+        if (!cell) return;
+        Cell c;
+        c.material = m;
+        c.temp = mats[m].initTemp;
+        c.shade = static_cast<uint8_t>(std::clamp(shade, 0, 255));
+        *cell = c;
+    };
+    // The ground: paving on earth on rock; dark cobbles in Ordaran, pale
+    // flags in Levencord.
+    const int split = ordaranEnd + 60;
+    for (int x = 0; x < scene.width + kChunkSize; ++x) {
+        bool white = x >= split;
+        for (int y = groundY; y < groundY + 64; ++y) {
+            int d = y - groundY;
+            if (d < 3) {
+                int cobble = white ? (x / 7 + d) : (x / 4 + (d % 2) * 2);
+                int shade = 128 + static_cast<int>((noise2(cobble, d / 2, 41) - 0.5f) * 40.0f) + (d == 0 ? 12 : 0);
+                if (!white && (x % 4 == 0)) shade -= 30;
+                if (white && (x % 7 == 0)) shade -= 22;
+                put(x, y, white ? limestone : darkstone, shade);
+            } else if (d < 20) {
+                put(x, y, earth, 120 + static_cast<int>((noise2(x, y, 42) - 0.5f) * 30.0f));
+            } else {
+                put(x, y, rock, 120 + static_cast<int>((noise2(x / 2, y / 2, 43) - 0.5f) * 30.0f));
+            }
+        }
+    }
+    // The harbour basin under the pier, with a stone quay wall round it.
+    const int basinDepth = 22;
+    const Blueprint* pier = nullptr;
+    for (const Blueprint& bp : ordaran) {
+        if (bp.name == "Pier and crane") pier = &bp;
+    }
+    for (int x = pierX - 4; x < pierX + pier->w + 4; ++x) {
+        for (int y = groundY; y < groundY + basinDepth + 4; ++y) {
+            bool wall = x < pierX || x >= pierX + pier->w || y >= groundY + basinDepth;
+            if (wall) put(x, y, darkstone, 110 + static_cast<int>(noise2(x / 3, y / 2, 44) * 30.0f));
+            else world.setCell(x, y, Cell{});
+        }
+    }
+    placeBlueprint(engine, scene, *pier, pierX, groundY + basinDepth);
+    // The rest of the water, up to well under the quay so that the pier
+    // settling into it does not slop it over.
+    for (int x = pierX; x < pierX + pier->w; ++x) {
+        for (int y = groundY + 9; y < groundY + basinDepth; ++y) {
+            const Cell* c = world.cellPtr(x, y);
+            if (c && c->material == 0) put(x, y, water, 128);
+        }
+    }
+
+    int x = townX;
+    for (const Blueprint& bp : ordaran) {
+        if (&bp == pier) continue;
+        placeBlueprint(engine, scene, bp, x, groundY);
+        x += bp.w + gap;
+    }
+    // A step of tufa marks where the white city begins.
+    for (int xx = split - 2; xx < split + 2; ++xx) put(xx, groundY - 1, tufa, 140);
+    x = levencordX;
+    for (const Blueprint& bp : levencord) {
+        placeBlueprint(engine, scene, bp, x, groundY);
+        x += bp.w + gap;
+    }
+
+    scene.skylines.clear();
+    Skyline o;
+    o.x0 = 0;
+    o.x1 = split;
+    o.groundY = groundY;
+    paintSkyline(o, "ordaran");
+    scene.skylines.push_back(std::move(o));
+    Skyline l;
+    l.x0 = split;
+    l.x1 = scene.width;
+    l.groundY = groundY;
+    paintSkyline(l, "levencord");
+    scene.skylines.push_back(std::move(l));
+
+    scene.playerStartX = static_cast<float>(townX - 12);
+    scene.horseStartX = static_cast<float>(ordaranEnd + 30);
 }
 
 }  // namespace game

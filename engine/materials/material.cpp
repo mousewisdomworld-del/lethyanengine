@@ -211,6 +211,8 @@ bool MaterialTable::loadFromString(std::string_view text, std::string* error) {
                 else if (kv.key == "expires_to") ok = resolve(kv, d.expiresTo);
                 else if (kv.key == "color") ok = parseColor(kv, d.color, error);
                 else if (kv.key == "color_variation") ok = parseByte(kv, d.colorVariation, error);
+                else if (kv.key == "light") ok = parseColor(kv, d.light, error);
+                else if (kv.key == "light_power") ok = parseByte(kv, d.lightPower, error);
                 else ok = fail(error, kv.line, "unknown material key '" + kv.key + "'");
                 if (!ok) return false;
             }

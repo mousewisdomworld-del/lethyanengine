@@ -160,6 +160,7 @@ void Terrain::build(Engine& engine) const {
     const MaterialId grass = need(mats, "grass"), soil = need(mats, "soil"), earth = need(mats, "earth");
     const MaterialId rock = need(mats, "rock"), darkrock = need(mats, "darkrock"), shore = need(mats, "shore");
     const MaterialId cliff = need(mats, "cliffstone"), snow = need(mats, "snow"), water = need(mats, "water");
+    const MaterialId glowcap = need(mats, "glowcap");
 
     // Chunks: a band around the ground in each column of chunks, wide
     // enough for the neighbouring columns too (cliffs, the sea).
@@ -273,6 +274,12 @@ void Terrain::build(Engine& engine) const {
             if (turf && turf->material == grass && slope < 0.8f && noise2(x, 7, 38) < 0.3f) {
                 int blades = 1 + static_cast<int>(noise2(x, 8, 39) * 4.0f);
                 for (int i = 1; i <= blades; ++i) put(x, top - i, grass, 150 + i * 22);
+            }
+            // Patches of glowing mushrooms in the valley and on the lower slopes of the mountain.
+            bool damp = (x > 4550 && x < 5600) || (x > 5600 && x < 6700);
+            if (damp && turf && turf->material == grass && slope < 0.6f && noise2(x / 23, 9, 41) < 0.22f && noise2(x, 10, 42) < 0.4f) {
+                int stalk = 1 + static_cast<int>(noise2(x, 11, 43) * 3.0f);
+                for (int i = 1; i <= stalk; ++i) put(x, top - i, glowcap, i == stalk ? 190 : 110);
             }
         }
     }

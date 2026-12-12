@@ -47,6 +47,11 @@ struct MaterialDef {
     // Look.
     uint32_t color = 0xFFFF00FF;  // 0xAARRGGBB
     uint8_t colorVariation = 10;  // per-pixel brightness noise
+
+    // Light given off (0 = none), for renderers that light the world.
+    // lightPower is in percent: 100 is the colour as given, more reaches further.
+    uint32_t light = 0;
+    uint8_t lightPower = 100;
 };
 
 // When cells of materials a and b touch, with probability chance/255 per

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "engine/engine.h"
@@ -39,17 +41,24 @@ struct FireSource {
     float perTick;        // average flames per tick
 };
 
-// A soft glow drawn over the finished frame.
-struct Light {
-    float x, y, radius;
-    int r, g, b;
-    // If set, the glow follows how much fire is burning in this box.
-    bool fromFire = false;
-    int fx0 = 0, fy0 = 0, fx1 = 0, fy1 = 0;
-    // If set, the light is only on while this cell holds this material
-    // (a lantern that can be knocked away with the building it hangs in).
-    int checkX = -1, checkY = 0;
-    lethyan::MaterialId checkMaterial = 0;
+// A door in a wall: a block of `door` cells that E opens and closes. Open,
+// the doorway is clear and the leaf shows folded back against the jamb, on
+// the far wall. Burnt or blown away, it is gone.
+struct Door {
+    int x0, y0, w, h;  // the doorway, world cells
+    int hinge;         // the side the leaf folds to: -1 left, +1 right
+    bool open = false;
+    std::vector<uint8_t> present;                          // door cells there when it was opened
+    std::vector<std::pair<int, lethyan::Cell>> underLeaf;  // far-wall cells the open leaf covers
+};
+
+// The skyline of a city, painted behind the stretch of the world it stands
+// in so that the few streets built in cells look like part of a larger
+// city. Two layers: a far one and a nearer one, scrolling at different speeds.
+struct Skyline {
+    int x0, x1;          // world columns it shows over (fading in and out at the ends)
+    Canvas far, near;    // tile horizontally; bottom row continues downward
+    int groundY;         // world y the skyline stands on
 };
 
 struct Scene {
@@ -62,13 +71,28 @@ struct Scene {
     // created chunks the world is solid rock, drawn from this.
     std::vector<int> surface;
     std::vector<FireSource> fires;
-    std::vector<Light> lights;
+    std::vector<Door> doors;
+    std::vector<Skyline> skylines;
     float playerStartX = 0, horseStartX = 0;  // world x
+    int width = kWorldW;  // how far the world reaches in x (the review street is shorter)
 };
 
 // Creates the world: terrain from end to end, then the camp with its hall,
 // campfire, brazier and loose props.
 void buildScene(lethyan::Engine& engine, Scene& scene);
+
+// The review street: the Ordaran buildings on a quay by the water, then the
+// Levencord buildings on a paved street, each under its city's skyline.
+void buildReviewScene(lethyan::Engine& engine, Scene& scene);
+
+// Builds a blueprint into the world with its bottom-left corner on
+// (x, groundY): stone as fixed cells, every wooden part as a rigid body,
+// doors and hearths registered with the scene.
+struct Blueprint;
+void placeBlueprint(lethyan::Engine& engine, Scene& scene, const Blueprint& bp, int x, int groundY);
+
+// Paints the skyline layers of a city ("ordaran" or "levencord").
+void paintSkyline(Skyline& skyline, const std::string& city);
 
 // Top of the camp's own ground, in camp coordinates.
 int campGroundTop(int campX);

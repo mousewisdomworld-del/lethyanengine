@@ -6,6 +6,7 @@
 #include "engine/engine.h"
 #include "game/canvas.h"
 #include "game/inventory.h"
+#include "game/lighting.h"
 #include "game/rig.h"
 #include "game/scene.h"
 
@@ -15,6 +16,7 @@ namespace game {
 // the tick that saw the press; "held" fields describe the current state.
 struct Input {
     bool left = false, right = false, run = false;
+    bool up = false, down = false;  // held: climb onto stairs ahead / drop off them
     bool jump = false;           // pressed
     bool mount = false;          // pressed: get on or off the horse
     bool use = false;            // pressed: use the item in hand (left mouse or J)
@@ -36,7 +38,11 @@ public:
     static constexpr int kViewW = 480, kViewH = 270;
     static constexpr float kTick = 1.0f / 60.0f;
 
-    explicit Game(const lethyan::MaterialTable& materials);
+    // Which world to build: the real one, or a street of the city buildings
+    // under review (a separate program, not the demo).
+    enum class Layout { World, Review };
+
+    explicit Game(const lethyan::MaterialTable& materials, Layout layout = Layout::World);
 
     void update(const Input& input);  // one fixed tick
     void render(Canvas& frame);       // frame must be kViewW x kViewH
@@ -57,6 +63,11 @@ public:
     int arrowsShot() const { return arrowsShot_; }
     int explosions() const { return explosions_; }
     size_t arrowsFlying() const;
+    const std::vector<Door>& doors() const { return scene_.doors; }
+    // Puts the rider (on foot) down at x, falling from y (for tests and tools).
+    void placePlayer(float x, float y);
+    // Light reaching a world cell in the last rendered frame (for tests).
+    Rgb lightAt(int x, int y) const;
 
 private:
     struct Mover {
@@ -98,9 +109,19 @@ private:
     // --- The world as the rider and the horse feel it -----------------------
     void refreshChestCells();
     bool inChest(int x, int y) const;
-    bool solidAt(int x, int y) const;
+    // `legs`: whether the cell is at the height of the legs. Stairs only
+    // ever stop legs; during move() they follow the stair rules there.
+    bool solidAt(int x, int y, bool legs = true) const;
+    bool isStairs(lethyan::MaterialId m) const { return m != 0 && (m == stoneStairs_ || m == woodStairs_ || m == darkStairs_); }
+    // Whether the flight a stair cell at (x, y) belongs to rises toward dir.
+    bool stairsRise(int x, int y, int dir) const;
+    // Stair rules for the move being made (see move()); stairFeet_ is
+    // kNoStairRule outside a move.
+    static constexpr int kNoStairRule = -1000000;
+    int stairFeet_ = kNoStairRule, stairDir_ = 0;
+    bool stairClimb_ = false, stairDrop_ = false, upHeld_ = false, downHeld_ = false;
     // The far walls of buildings: cells that everything in the game passes in front of.
-    bool backing(lethyan::MaterialId m) const { return m == wallPlank_ || m == lamplight_; }
+    bool backing(lethyan::MaterialId m) const { return backing_[m]; }
     bool boxFree(float x, float y, Box box) const;
     // First solid cell of a rigid body inside the box, for pushing it.
     lethyan::PixelBody* bodyInBox(float x, float y, Box box, Vec2& contact);
@@ -113,6 +134,9 @@ private:
     void push(lethyan::PixelBody* body, Vec2 contact, float speed);
 
     void toggleMount();
+    // The door E would open or close: one the rider or horse stands next to.
+    const Door* doorInReach() const;
+    void toggleDoor(Door& door);
     PersonState personState() const;
     HorseState horseState() const;
     void updateCape(const PersonPose& pose, float vx);
@@ -137,7 +161,11 @@ private:
 
     void drawCells(Canvas& frame, int camX, int camY);
     void drawArrows(Canvas& frame, int camX, int camY);
-    void drawLights(Canvas& frame, int camX, int camY);
+    void drawArrowFlames(Canvas& frame, int camX, int camY);
+    void drawSkylines(Canvas& frame, Vec2 cam);
+    void computeLight(int camX, int camY);
+    void applyLight(Canvas& frame);
+    bool glows(lethyan::MaterialId m) const { return emitColor_[m].r + emitColor_[m].g + emitColor_[m].b > 0.0f; }
 
     lethyan::Engine engine_;
     Scene scene_;
@@ -182,7 +210,22 @@ private:
     float lookAhead_ = 0;
 
     lethyan::MaterialId water_, glass_, flame_, smoke_, grass_, chaff_, ash_, clothRed_, clothCream_, clothBlue_;
-    lethyan::MaterialId wallPlank_, lamplight_;
+    lethyan::MaterialId door_, glowcap_, stoneStairs_, woodStairs_, darkStairs_;
+    std::vector<bool> backing_;     // per material: the far wall of a room
+    std::vector<uint8_t> lightClass_;  // per material: LightOpacity
+    std::vector<Rgb> emitColor_;    // per material: light it gives off
+
+    // Light, worked out each frame over the view and a margin around it.
+    static constexpr int kLightMargin = 40;
+    static constexpr Rgb kSkyLight{0.84f, 0.79f, 0.88f};  // dusk
+    enum : uint8_t { kMaskBackground = 0, kMaskLit = 1, kMaskEmissive = 2 };
+    LightMap light_;
+    std::vector<uint8_t> lightOpacity_, mask_;
+    std::vector<LightMap::Emitter> lightEmitters_;
+    std::vector<int> skyTop_, groundTop_;
+    std::vector<uint32_t> beforeFigures_;
+    std::vector<Rgb> rowLight_, rowGlow_;
+    int lightX0_ = 0, lightY0_ = 0;  // world cell at the window's corner
     // How solidly each material is drawn, 0..255. Gases are see-through.
     std::vector<uint8_t> opacity_;
 };

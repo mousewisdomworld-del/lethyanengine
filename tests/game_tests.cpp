@@ -657,6 +657,203 @@ void testRenderFillsTheFrame() {
     CHECK(opaque == frame.px.size());
 }
 
+// --- The building review street ----------------------------------------------
+
+constexpr int kStreetY = kPlainY;  // the review street's ground
+
+bool isBacking(const MaterialTable& mats, MaterialId m) {
+    if (m == 0) return true;
+    const std::string& name = mats[m].name;
+    return name.rfind("back_", 0) == 0 || name == "wall_plank" || name == "lamplight";
+}
+
+int doorCells(Game& game, const Door& d) {
+    const MaterialId door = materials().find("door");
+    int n = 0;
+    for (int y = d.y0; y < d.y0 + d.h; ++y) {
+        for (int x = d.x0; x < d.x0 + d.w; ++x) {
+            const Cell* c = game.engine().world().cellPtr(x, y);
+            n += c && c->material == door ? 1 : 0;
+        }
+    }
+    return n;
+}
+
+// The first door on the ground, in the left wall of a building (it opens
+// into the room), with open street in front of it.
+const Door* streetDoor(Game& game) {
+    for (const Door& d : game.doors()) {
+        if (d.hinge < 0 || d.w > 4 || d.y0 + d.h != kStreetY) continue;
+        bool clear = true;
+        for (int y = kStreetY - 22; y < kStreetY && clear; ++y) {
+            for (int x = d.x0 - 14; x < d.x0 - 1 && clear; ++x) {
+                const Cell* c = game.engine().world().cellPtr(x, y);
+                clear = c && isBacking(materials(), c->material);
+            }
+        }
+        if (clear) return &d;
+    }
+    return nullptr;
+}
+
+void testReviewStreetBuilds() {
+    Game game(materials(), Game::Layout::Review);
+    run(game, 60);
+    CHECK(game.doors().size() >= 30);
+    for (const Door& d : game.doors()) CHECK(!d.open && doorCells(game, d) == d.w * d.h);
+    // Wooden parts are rigid bodies: the pier, the crane, the timber floors.
+    CHECK(game.engine().physics().bodies().size() >= 4);
+    // And they stand where they were put.
+    std::vector<Vec2> before;
+    for (const auto& body : game.engine().physics().bodies()) before.push_back(game.engine().physics().position(*body));
+    run(game, 300);
+    size_t i = 0;
+    for (const auto& body : game.engine().physics().bodies()) {
+        if (i >= before.size()) break;
+        Vec2 now = game.engine().physics().position(*body);
+        CHECK(std::fabs(now.x - before[i].x) < 2.0f && std::fabs(now.y - before[i].y) < 2.0f);
+        ++i;
+    }
+    Canvas frame(Game::kViewW, Game::kViewH);
+    game.render(frame);
+    size_t opaque = 0;
+    for (uint32_t pixel : frame.px) opaque += (pixel >> 24) == 0xFF ? 1 : 0;
+    CHECK(opaque == frame.px.size());
+}
+
+void testDoorsOpenAndClose() {
+    Game game(materials(), Game::Layout::Review);
+    run(game, 10);
+    const Door* found = streetDoor(game);
+    CHECK(found != nullptr);
+    if (!found) return;
+    const size_t index = static_cast<size_t>(found - game.doors().data());
+    const Door& door = game.doors()[index];
+    game.placePlayer(static_cast<float>(door.x0 - 12), static_cast<float>(kStreetY));
+    // Closed, it stops the rider.
+    Input right;
+    right.right = true;
+    run(game, 90, right);
+    CHECK(game.playerPosition().x < door.x0);
+    // E opens it, and he walks in.
+    Input e;
+    e.mount = true;
+    press(game, e);
+    CHECK(game.doors()[index].open);
+    CHECK(doorCells(game, door) == 0);
+    CHECK(!game.mounted());
+    travel(game, 1, static_cast<float>(door.x0 + door.w + 5), 60);
+    CHECK(game.playerPosition().x > door.x0 + door.w + 4);
+    // E again shuts it behind him.
+    run(game, 5);
+    press(game, e);
+    CHECK(!game.doors()[index].open);
+    CHECK(doorCells(game, door) == door.w * door.h);
+}
+
+void testDoorsCanBeBroken() {
+    Game game(materials(), Game::Layout::Review);
+    run(game, 10);
+    const Door* found = streetDoor(game);
+    CHECK(found != nullptr);
+    if (!found) return;
+    const Door door = *found;
+    game.placePlayer(static_cast<float>(door.x0 - 60), static_cast<float>(kStreetY));
+    run(game, 10);
+    selectItem(game, Item::Bow);
+    Input toggle;
+    toggle.inventory = true;
+    press(game, toggle);
+    dragSlot(game, 4, 1);  // bomb arrows into the bow
+    press(game, toggle);
+    shootAt(game, door.x0 + 1.0f, door.y0 + door.h * 0.5f);
+    run(game, 120);
+    CHECK(doorCells(game, door) < door.w * door.h / 2);
+}
+
+// The foot of a flight of stairs on the street floor that rises to the
+// right, with room to stand to its left.
+int stairFoot(Game& game) {
+    const World& world = game.engine().world();
+    auto stairs = [&](int x, int y) {
+        const Cell* c = world.cellPtr(x, y);
+        if (!c || c->material == 0) return false;
+        const std::string& name = materials()[c->material].name;
+        return name.rfind("stairs_", 0) == 0;
+    };
+    for (int x = 30; x < 4000; ++x) {
+        if (!stairs(x, kStreetY - 3) || stairs(x - 1, kStreetY - 3) || !stairs(x + 2, kStreetY - 6) || stairs(x, kStreetY - 6)) continue;
+        bool clear = true;
+        for (int y = kStreetY - 21; y < kStreetY && clear; ++y) {
+            for (int xx = x - 4; xx < x && clear; ++xx) {
+                const Cell* c = world.cellPtr(xx, y);
+                clear = c && isBacking(materials(), c->material);
+            }
+        }
+        if (clear) return x;
+    }
+    return -1;
+}
+
+void testStairsAreClimbed() {
+    Game game(materials(), Game::Layout::Review);
+    run(game, 10);
+    const int foot = stairFoot(game);
+    CHECK(foot > 0);
+    if (foot < 0) return;
+    // Walking on without holding up passes under them.
+    game.placePlayer(foot - 2.0f, static_cast<float>(kStreetY));
+    Input right;
+    right.right = true;
+    run(game, 30, right);
+    CHECK(game.playerPosition().y == kStreetY);
+    CHECK(game.playerPosition().x > foot + 4);
+    // Holding up climbs them to the floor above.
+    game.placePlayer(foot - 2.0f, static_cast<float>(kStreetY));
+    Input climb = right;
+    climb.up = true;
+    run(game, 150, climb);
+    CHECK(game.playerPosition().y <= kStreetY - 27);
+    // Down drops off them partway up.
+    game.placePlayer(foot - 2.0f, static_cast<float>(kStreetY));
+    run(game, 12, climb);
+    CHECK(game.playerPosition().y < kStreetY - 6);
+    Input down;
+    down.down = true;
+    run(game, 60, down);
+    CHECK(game.playerPosition().y == kStreetY);
+}
+
+void testFireLightsTheDark() {
+    Game game(materials(), Game::Layout::Review);
+    run(game, 60);
+    // A hearth in one of the houses: bright by the fire, dim in the earth below.
+    const MaterialId ember = materials().find("ember");
+    int hx = -1, hy = -1;
+    for (int x = 0; x < 4000 && hx < 0; ++x) {
+        for (int y = kStreetY - 40; y < kStreetY; ++y) {
+            const Cell* c = game.engine().world().cellPtr(x, y);
+            if (c && c->material == ember) {
+                hx = x;
+                hy = y;
+                break;
+            }
+        }
+    }
+    CHECK(hx > 0);
+    if (hx < 0) return;
+    game.placePlayer(static_cast<float>(hx - 30), static_cast<float>(kStreetY));
+    run(game, 30);
+    Canvas frame(Game::kViewW, Game::kViewH);
+    game.render(frame);
+    Rgb fire = game.lightAt(hx + 2, hy - 3);
+    Rgb room = game.lightAt(hx - 30, kStreetY - 40);
+    Rgb deep = game.lightAt(hx, kStreetY + 40);
+    CHECK(fire.r > 0.9f);
+    CHECK(fire.r > room.r);
+    CHECK(deep.r < 0.3f);
+}
+
 }  // namespace
 
 int main() {
@@ -683,6 +880,11 @@ int main() {
         {"fire arrows set things alight", testFireArrowsSetThingsAlight},
         {"camp does not burn down on its own", testCampDoesNotBurnDownOnItsOwn},
         {"render fills the frame", testRenderFillsTheFrame},
+        {"review street builds", testReviewStreetBuilds},
+        {"doors open and close", testDoorsOpenAndClose},
+        {"doors can be broken", testDoorsCanBeBroken},
+        {"stairs are climbed", testStairsAreClimbed},
+        {"fire lights the dark", testFireLightsTheDark},
     };
 
     int failedTests = 0;

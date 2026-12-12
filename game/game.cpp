@@ -1,12 +1,34 @@
 #include "game/game.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 
 #include "engine/render/cell_color.h"
 #include "game/hud.h"
 
 namespace game {
+
+#ifdef LETHYAN_PROFILE
+struct ProfileClock {
+    const char* name;
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    ~ProfileClock() {
+        static double total[8] = {};
+        static int calls[8] = {};
+        static const char* names[8] = {};
+        int i = 0;
+        while (names[i] && names[i] != name) ++i;
+        names[i] = name;
+        total[i] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        if (++calls[i] % 300 == 0) std::fprintf(stderr, "%s %.3f ms\n", name, total[i] / calls[i]);
+    }
+};
+#define PROFILE(n) ProfileClock profileClock_{n}
+#else
+#define PROFILE(n)
+#endif
 
 using namespace lethyan;
 
@@ -50,7 +72,7 @@ Vec2 rotate(Vec2 v, float angle) {
 
 }  // namespace
 
-Game::Game(const MaterialTable& materials)
+Game::Game(const MaterialTable& materials, Layout layout)
     : engine_(materials),
       sky_(kViewW, kViewH),
       farLayer_(640, kViewH),
@@ -67,8 +89,33 @@ Game::Game(const MaterialTable& materials)
     clothRed_ = mats.find("cloth_red");
     clothCream_ = mats.find("cloth_cream");
     clothBlue_ = mats.find("cloth_blue");
-    wallPlank_ = mats.find("wall_plank");
-    lamplight_ = mats.find("lamplight");
+    door_ = mats.find("door");
+    glowcap_ = mats.find("glowcap");
+    stoneStairs_ = mats.find("stairs_stone");
+    woodStairs_ = mats.find("stairs_wood");
+    darkStairs_ = mats.find("stairs_dark");
+
+    // What every material is to the rider and to light.
+    backing_.assign(mats.size(), false);
+    for (const char* name : {"wall_plank", "lamplight", "back_stone", "back_lime", "back_daub", "back_glass", "back_clay",
+                             "back_green", "back_cloth", "back_iron", "back_tufa"}) {
+        MaterialId m = mats.find(name);
+        if (m != MaterialTable::kNotFound) backing_[m] = true;
+    }
+    lightClass_.assign(mats.size(), kLightAir);
+    emitColor_.assign(mats.size(), Rgb{});
+    for (size_t i = 0; i < mats.size(); ++i) {
+        const MaterialDef& def = mats[static_cast<MaterialId>(i)];
+        if (i == 0) continue;
+        if (backing_[i]) lightClass_[i] = kLightBacking;
+        else if (def.phase == Phase::Liquid) lightClass_[i] = kLightLiquid;
+        else if (def.phase == Phase::Solid || def.phase == Phase::Powder) lightClass_[i] = kLightSolid;
+        if (static_cast<MaterialId>(i) == glowcap_) lightClass_[i] = kLightAir;  // small plants do not block light
+        if (def.light) {
+            float k = def.lightPower / 100.0f;
+            emitColor_[i] = Rgb{((def.light >> 16) & 255) / 255.0f * k, ((def.light >> 8) & 255) / 255.0f * k, (def.light & 255) / 255.0f * k};
+        }
+    }
 
     opacity_.assign(mats.size(), 255);
     for (size_t i = 0; i < mats.size(); ++i) {
@@ -78,7 +125,8 @@ Game::Game(const MaterialTable& materials)
         opacity_[i] = burning ? 235 : 120;
     }
 
-    buildScene(engine_, scene_);
+    if (layout == Layout::Review) buildReviewScene(engine_, scene_);
+    else buildScene(engine_, scene_);
     paintBackdrops(sky_, farLayer_, midLayer_);
     refreshChestCells();
 
@@ -90,7 +138,18 @@ Game::Game(const MaterialTable& materials)
     horse_.y = dropTo(horse_.x, startHeight(horse_.x), Box{kHorseHalfWidth, kHorseHeight, kHorseLegsHalfWidth, kHorseLegs});
     player_.drawY = player_.y;
     horse_.drawY = horse_.y;
-    camX_ = std::clamp(player_.x - kViewW * 0.5f, 0.0f, static_cast<float>(kWorldW - kViewW));
+    camX_ = std::clamp(player_.x - kViewW * 0.5f, 0.0f, static_cast<float>(scene_.width - kViewW));
+    camY_ = std::clamp(player_.y - kCameraFeet, 0.0f, static_cast<float>(kWorldH - kViewH));
+}
+
+void Game::placePlayer(float x, float y) {
+    mounted_ = false;
+    player_.x = x;
+    player_.vx = player_.vy = 0.0f;
+    player_.y = dropTo(x, y, Box{kFootHalfWidth, kFootHeight, kFootLegsHalfWidth, kFootLegs});
+    player_.drawY = player_.y;
+    player_.grounded = true;
+    camX_ = std::clamp(player_.x - kViewW * 0.5f, 0.0f, static_cast<float>(scene_.width - kViewW));
     camY_ = std::clamp(player_.y - kCameraFeet, 0.0f, static_cast<float>(kWorldH - kViewH));
 }
 
@@ -134,13 +193,26 @@ bool Game::inChest(int x, int y) const {
 // Everything solid stops the rider and the horse: ground, the hall, the
 // brazier and every loose prop, except the chest. Liquids, smoke and fire
 // do not, nor do blades of grass or litter lying on the ground.
-bool Game::solidAt(int x, int y) const {
+bool Game::solidAt(int x, int y, bool legs) const {
     const World& world = engine_.world();
     const Cell* cell = world.cellPtr(x, y);
     if (!cell) return true;
     if (cell->material == 0 || backing(cell->material)) return false;
-    // Hanging cloth (banners, flags) is pushed aside.
-    if (cell->material == clothRed_ || cell->material == clothCream_ || cell->material == clothBlue_) return false;
+    if (isStairs(cell->material)) {
+        // Stairs: you stand on them, but walk under them, and through their
+        // foot, unless you are climbing. They hold you up when they are
+        // under your feet; the step in front of you stops your legs (and so
+        // is stepped up onto) while you are on the stairs, or holding up
+        // and walking toward where they rise. Holding down drops through.
+        if (!legs) return false;
+        if (stairFeet_ == kNoStairRule) return true;
+        if (stairDrop_) return false;
+        if (y >= stairFeet_) return true;
+        if (y < stairFeet_ - 4) return false;
+        return stairClimb_ || (upHeld_ && stairsRise(x, y, stairDir_));
+    }
+    // Hanging cloth (banners, flags) is pushed aside, and small plants are walked through.
+    if (cell->material == clothRed_ || cell->material == clothCream_ || cell->material == clothBlue_ || cell->material == glowcap_) return false;
     if (cell->rigid()) return !inChest(x, y);
     Phase phase = engine_.materials()[cell->material].phase;
     if (phase == Phase::Liquid || phase == Phase::Gas) return false;
@@ -153,12 +225,30 @@ bool Game::solidAt(int x, int y) const {
     return true;
 }
 
+bool Game::stairsRise(int x, int y, int dir) const {
+    if (dir == 0) return false;
+    const World& world = engine_.world();
+    auto stairAt = [&](int cx, int cy) {
+        const Cell* c = world.cellPtr(cx, cy);
+        return c && isStairs(c->material);
+    };
+    int top = y;
+    while (stairAt(x, top - 1)) --top;
+    for (int dx = 2; dx <= 3; ++dx) {
+        for (int yy = top - 4; yy <= top - 2; ++yy) {
+            if (stairAt(x + dir * dx, yy)) return true;
+        }
+    }
+    return false;
+}
+
 bool Game::boxFree(float x, float y, Box box) const {
     const int cx = static_cast<int>(std::floor(x)), cy = static_cast<int>(std::floor(y));
     for (int yy = cy - box.height; yy < cy; ++yy) {
-        int hw = yy >= cy - box.footHeight ? box.footHalfWidth : box.halfWidth;
+        bool legs = yy >= cy - box.footHeight;
+        int hw = legs ? box.footHalfWidth : box.halfWidth;
         for (int xx = cx - hw; xx <= cx + hw; ++xx) {
-            if (solidAt(xx, yy)) return false;
+            if (solidAt(xx, yy, legs)) return false;
         }
     }
     return true;
@@ -167,10 +257,11 @@ bool Game::boxFree(float x, float y, Box box) const {
 PixelBody* Game::bodyInBox(float x, float y, Box box, Vec2& contact) {
     const int cx = static_cast<int>(std::floor(x)), cy = static_cast<int>(std::floor(y));
     for (int yy = cy - box.height; yy < cy; ++yy) {
-        int hw = yy >= cy - box.footHeight ? box.footHalfWidth : box.halfWidth;
+        bool legs = yy >= cy - box.footHeight;
+        int hw = legs ? box.footHalfWidth : box.halfWidth;
         for (int xx = cx - hw; xx <= cx + hw; ++xx) {
             const Cell* cell = engine_.world().cellPtr(xx, yy);
-            if (!cell || !cell->rigid() || !solidAt(xx, yy)) continue;
+            if (!cell || !cell->rigid() || !solidAt(xx, yy, legs)) continue;
             if (PixelBody* body = engine_.physics().bodyAt(xx, yy)) {
                 contact = Vec2{xx + 0.5f, yy + 0.5f};
                 return body;
@@ -225,6 +316,25 @@ void Game::steer(Mover& m, int dir, float maxSpeed, float accel, float brake, fl
 PixelBody* Game::move(Mover& m, Box box, int stepUp, float dt, Vec2& contact) {
     PixelBody* blockedBy = nullptr;
 
+    // Stair rules for this move: what is under the feet now holds, and the
+    // steps ahead are climbed if already on the stairs.
+    struct StairRule {
+        Game& g;
+        ~StairRule() { g.stairFeet_ = kNoStairRule; }
+    } stairRule{*this};
+    {
+        const int cx = static_cast<int>(std::floor(m.x)), cy = static_cast<int>(std::floor(m.y));
+        bool onStairs = false;
+        for (int xx = cx - box.footHalfWidth; xx <= cx + box.footHalfWidth && !onStairs; ++xx) {
+            const Cell* c = engine_.world().cellPtr(xx, cy);
+            onStairs = c && isStairs(c->material);
+        }
+        stairFeet_ = cy;
+        stairDir_ = m.vx > 0.0f ? 1 : (m.vx < 0.0f ? -1 : 0);
+        stairClimb_ = onStairs;
+        stairDrop_ = onStairs && downHeld_;
+    }
+
     // Something moved into the body (a prop rolled onto it): climb out of
     // it if that is close, otherwise let it walk out on its own.
     bool embedded = !boxFree(m.x, m.y, box);
@@ -239,7 +349,7 @@ PixelBody* Game::move(Mover& m, Box box, int stepUp, float dt, Vec2& contact) {
     }
 
     // Across, one cell at a time: walk on, step up a small ledge, or stop.
-    const float target = std::clamp(m.x + m.vx * dt, 24.0f, static_cast<float>(kWorldW - 24));
+    const float target = std::clamp(m.x + m.vx * dt, 24.0f, static_cast<float>(scene_.width - 24));
     while (m.x != target) {
         float nx = std::fabs(target - m.x) <= 1.0f ? target : m.x + (target > m.x ? 1.0f : -1.0f);
         if (embedded || boxFree(nx, m.y, box)) {
@@ -371,6 +481,102 @@ PersonState Game::personState() const {
         s.airborne = !player_.grounded;
     }
     return s;
+}
+
+// ---------------------------------------------------------------------------
+// Doors
+// ---------------------------------------------------------------------------
+
+const Door* Game::doorInReach() const {
+    const Mover& actor = mounted_ ? horse_ : player_;
+    const int reach = mounted_ ? kHorseHalfWidth + 6 : kFootHalfWidth + 7;
+    const int height = mounted_ ? kRiddenHeight : kFootHeight;
+    const World& world = engine_.world();
+    const Door* best = nullptr;
+    float bestDistance = 1e9f;
+    for (const Door& door : scene_.doors) {
+        // Standing beside the doorway, at its height.
+        float centre = door.x0 + door.w * 0.5f;
+        float gap = std::fabs(centre - actor.x) - door.w * 0.5f;
+        if (gap > reach) continue;
+        if (actor.y - height > door.y0 + door.h || actor.y < door.y0 + 4) continue;
+        // A closed door with nothing left of it is no door.
+        if (!door.open) {
+            bool any = false;
+            for (int y = door.y0; y < door.y0 + door.h && !any; ++y) {
+                for (int x = door.x0; x < door.x0 + door.w && !any; ++x) {
+                    const Cell* c = world.cellPtr(x, y);
+                    any = c && c->material == door_;
+                }
+            }
+            if (!any) continue;
+        }
+        if (gap < bestDistance) {
+            bestDistance = gap;
+            best = &door;
+        }
+    }
+    return best;
+}
+
+void Game::toggleDoor(Door& door) {
+    World& world = engine_.world();
+    const int leafX = door.hinge > 0 ? door.x0 + door.w : door.x0 - 1;
+    if (!door.open) {
+        // Open: take the leaf out of the doorway and fold it against the jamb.
+        door.present.assign(size_t(door.w) * door.h, 0);
+        Cell leaf{};
+        for (int y = door.y0; y < door.y0 + door.h; ++y) {
+            for (int x = door.x0; x < door.x0 + door.w; ++x) {
+                const Cell* c = world.cellPtr(x, y);
+                if (!c || c->material != door_) continue;
+                leaf = *c;
+                door.present[size_t(y - door.y0) * door.w + (x - door.x0)] = 1;
+                world.setCell(x, y, Cell{});
+            }
+        }
+        door.underLeaf.clear();
+        const MaterialId wall = engine_.materials().find("wall_plank");
+        for (int y = door.y0; y < door.y0 + door.h; ++y) {
+            const Cell* c = world.cellPtr(leafX, y);
+            if (!c || (c->material != 0 && !backing(c->material))) continue;
+            door.underLeaf.push_back({y, *c});
+            Cell folded = world.makeCell(wall, world.rng());
+            folded.shade = static_cast<uint8_t>(y % 4 == 0 ? 60 : 92);
+            world.setCell(leafX, y, folded);
+        }
+        door.open = true;
+        return;
+    }
+    // Close, unless someone is standing in the doorway.
+    for (const Mover* m : {&player_, &horse_}) {
+        const int hw = m == &horse_ ? kHorseHalfWidth : kFootHalfWidth;
+        const int height = m == &horse_ ? (mounted_ ? kRiddenHeight : kHorseHeight) : kFootHeight;
+        if (m == &player_ && mounted_) continue;
+        bool overlapX = m->x + hw >= door.x0 && m->x - hw < door.x0 + door.w;
+        bool overlapY = m->y > door.y0 && m->y - height < door.y0 + door.h;
+        if (overlapX && overlapY) return;
+    }
+    for (const auto& [y, cell] : door.underLeaf) {
+        const Cell* c = world.cellPtr(leafX, y);
+        if (c && backing(c->material)) world.setCell(leafX, y, cell);
+    }
+    const Cell planks = world.makeCell(door_, world.rng());
+    for (int y = door.y0; y < door.y0 + door.h; ++y) {
+        for (int x = door.x0; x < door.x0 + door.w; ++x) {
+            if (!door.present[size_t(y - door.y0) * door.w + (x - door.x0)]) continue;
+            const Cell* c = world.cellPtr(x, y);
+            if (!c || c->material != 0) continue;
+            Cell plank = planks;
+            plank.shade = static_cast<uint8_t>((x - door.x0) % 3 == 0 ? 70 : 104);
+            world.setCell(x, y, plank);
+        }
+    }
+    door.open = false;
+}
+
+Rgb Game::lightAt(int x, int y) const {
+    return light_.at(static_cast<float>(x - lightX0_) + 0.5f, static_cast<float>(y - lightY0_) + 0.5f);
 }
 
 void Game::toggleMount() {
@@ -731,7 +937,7 @@ bool Game::arrowStopsAt(int x, int y) const {
     if (cell->rigid()) return true;
     Phase phase = engine_.materials()[cell->material].phase;
     if (phase == Phase::Liquid || phase == Phase::Gas) return false;
-    if (cell->material == chaff_) return false;
+    if (cell->material == chaff_ || cell->material == glowcap_) return false;
     if (cell->material == grass_) {
         const Cell* below = world.cellPtr(x, y + 2);
         return below && below->material != 0 && below->material != grass_;
@@ -981,12 +1187,19 @@ void Game::update(const Input& input) {
     const float dt = kTick;
     time_ += dt;
     handleInventory(input);
+    upHeld_ = input.up;
+    downHeld_ = input.down;
 
     int dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
     bool busy = swing_ >= 0.0f || throwing_ >= 0.0f;
     if (input.mount && hop_ < 0.0f && !busy) {
-        bowDraw_ = -1.0f;
-        toggleMount();
+        // E works the nearest door if there is one in reach, and the horse otherwise.
+        if (const Door* door = doorInReach()) {
+            toggleDoor(scene_.doors[static_cast<size_t>(door - scene_.doors.data())]);
+        } else {
+            bowDraw_ = -1.0f;
+            toggleMount();
+        }
     }
 
     // --- Movement ---------------------------------------------------------------
@@ -1085,7 +1298,10 @@ void Game::update(const Input& input) {
     updateVials();
     updateArrows();
     feedFires();
-    engine_.step();
+    {
+        PROFILE("engine step");
+        engine_.step();
+    }
     refreshChestCells();
     for (Flash& f : flashes_) f.age += dt;
     flashes_.erase(std::remove_if(flashes_.begin(), flashes_.end(), [](const Flash& f) { return f.age > 0.35f; }),
@@ -1099,7 +1315,7 @@ void Game::update(const Input& input) {
         lookAhead_ += (focus.facing * 34.0f - lookAhead_) * 0.03f;
         float target = focusX + lookAhead_ - kViewW * 0.5f;
         camX_ += (target - camX_) * 0.1f;
-        camX_ = std::clamp(camX_, 0.0f, static_cast<float>(kWorldW - kViewW));
+        camX_ = std::clamp(camX_, 0.0f, static_cast<float>(scene_.width - kViewW));
         // Vertically the camera lags less while falling, so it never loses the rider.
         float targetY = focusY - kCameraFeet;
         camY_ += (targetY - camY_) * (targetY > camY_ ? 0.16f : 0.08f);
@@ -1125,33 +1341,24 @@ void Game::drawCells(Canvas& frame, int camX, int camY) {
                 for (int y = y0; y <= y1; ++y) {
                     for (int x = x0; x <= x1; ++x) {
                         if (x < 0 || x >= kWorldW || y <= scene_.surface[static_cast<size_t>(x)]) continue;
-                        frame.px[size_t(y - camY) * kViewW + (x - camX)] = scaled(rgb(52, 50, 56), 0.85f + 0.3f * noise2(x / 5, y / 3, 401));
+                        size_t i = size_t(y - camY) * kViewW + (x - camX);
+                        frame.px[i] = scaled(rgb(52, 50, 56), 0.85f + 0.3f * noise2(x / 5, y / 3, 401));
+                        mask_[i] = kMaskLit;
                     }
                 }
                 continue;
             }
             for (int y = y0; y <= y1; ++y) {
                 const Cell* row = &chunk->at(0, y - oy);
-                uint32_t* out = &frame.px[size_t(y - camY) * kViewW];
+                size_t base = size_t(y - camY) * kViewW;
                 for (int x = x0; x <= x1; ++x) {
                     const Cell& cell = row[x - ox];
                     if (cell.material == 0) continue;
+                    size_t i = base + (x - camX);
                     uint8_t alpha = opacity_[cell.material];
                     uint32_t colour = cellColor(cell, mats);
-                    if (alpha == 255) {
-                        out[x - camX] = colour;
-                        continue;
-                    }
-                    out[x - camX] = mixed(out[x - camX], colour, alpha / 255.0f);
-                    if (alpha > 200) {
-                        // Flames light the air right around them, which joins
-                        // separate cells of fire into one body of flame.
-                        int sx = x - camX, sy = y - camY;
-                        frame.add(sx - 1, sy, 70, 34, 6);
-                        frame.add(sx + 1, sy, 70, 34, 6);
-                        frame.add(sx, sy - 1, 70, 34, 6);
-                        frame.add(sx, sy + 1, 70, 34, 6);
-                    }
+                    frame.px[i] = alpha == 255 ? colour : mixed(frame.px[i], colour, alpha / 255.0f);
+                    mask_[i] = glows(cell.material) ? kMaskEmissive : kMaskLit;
                 }
             }
         }
@@ -1179,7 +1386,11 @@ void Game::drawArrows(Canvas& frame, int camX, int camY) {
             default: frame.set(hx, hy, steel); break;
         }
     }
-    // Burning heads, drawn last so the flame sits on top.
+}
+
+// The flames on burning arrow heads: drawn after the lighting, as they are
+// light themselves.
+void Game::drawArrowFlames(Canvas& frame, int camX, int camY) {
     for (size_t i = 0; i < arrows_.size(); ++i) {
         const Arrow& a = arrows_[i];
         if (a.burning <= 0.0f) continue;
@@ -1188,62 +1399,169 @@ void Game::drawArrows(Canvas& frame, int camX, int camY) {
         frame.set(hx, hy - 1, rgb(255, 214, 90));
         frame.set(hx + (flicker < 0.5f ? 1 : -1), hy - 1, rgb(250, 140, 40));
         frame.set(hx, hy - 2 - (flicker < 0.3f ? 1 : 0), rgb(236, 96, 34));
-        for (int y = -5; y <= 5; ++y) {
-            for (int x = -5; x <= 5; ++x) {
-                float k = 1.0f - std::sqrt(static_cast<float>(x * x + y * y)) / 5.5f;
-                if (k > 0.0f) frame.add(hx + x, hy - 1 + y, static_cast<int>(70 * k), static_cast<int>(36 * k), static_cast<int>(8 * k));
-            }
-        }
     }
 }
 
-// Warm light around the fires and the lantern. A fire's glow follows how
-// much flame is actually burning there, so dousing it dims the camp.
-void Game::drawLights(Canvas& frame, int camX, int camY) {
-    const World& world = engine_.world();
-    auto glow = [&](float wx, float wy, float radius, int r, int g, int b, float strength) {
-        int lx = static_cast<int>(wx) - camX, ly = static_cast<int>(wy) - camY;
-        int rr = static_cast<int>(radius);
-        for (int y = std::max(0, ly - rr); y <= std::min(kViewH - 1, ly + rr); ++y) {
-            for (int x = std::max(0, lx - rr); x <= std::min(kViewW - 1, lx + rr); ++x) {
-                float d = std::sqrt(static_cast<float>((x - lx) * (x - lx) + (y - ly) * (y - ly))) / radius;
-                if (d >= 1.0f) continue;
-                float k = (1.0f - d) * (1.0f - d) * strength;
-                frame.add(x, y, static_cast<int>(r * k), static_cast<int>(g * k), static_cast<int>(b * k));
-            }
-        }
-    };
-    for (size_t i = 0; i < scene_.lights.size(); ++i) {
-        const Light& light = scene_.lights[i];
-        if (light.checkX >= 0) {
-            const Cell* cell = world.cellPtr(light.checkX, light.checkY);
-            if (!cell || cell->material != light.checkMaterial) continue;
-        }
-        float strength = 1.0f;
-        if (light.fromFire) {
-            int flames = 0;
-            for (int y = light.fy0; y <= light.fy1; ++y) {
-                for (int x = light.fx0; x <= light.fx1; ++x) {
-                    const Cell* cell = world.cellPtr(x, y);
-                    if (cell && cell->material == flame_) ++flames;
+// City skylines: painted layers behind a city's stretch of the world,
+// fading in and out at its ends, scrolling slower than the world.
+void Game::drawSkylines(Canvas& frame, Vec2 cam) {
+    const float centre = cam.x + kViewW * 0.5f;
+    for (const Skyline& s : scene_.skylines) {
+        float fade = std::clamp(std::min(centre - s.x0, s.x1 - centre) / 200.0f, 0.0f, 1.0f);
+        if (fade <= 0.0f) continue;
+        const int groundRow = s.groundY - static_cast<int>(cam.y);  // screen row of the ground under it
+        for (const auto& [layer, parallax] : {std::pair<const Canvas*, float>{&s.far, 0.3f}, {&s.near, 0.6f}}) {
+            int shift = static_cast<int>(std::floor((cam.x - s.x0) * parallax));
+            int top = groundRow - layer->h;
+            for (int y = std::max(0, top); y < kViewH; ++y) {
+                int row = std::min(y - top, layer->h - 1);
+                for (int x = 0; x < kViewW; ++x) {
+                    int lx = ((x + shift) % layer->w + layer->w) % layer->w;
+                    uint32_t c = layer->px[size_t(row) * layer->w + lx];
+                    if (!(c >> 24)) continue;
+                    size_t i = size_t(y) * kViewW + x;
+                    frame.px[i] = fade >= 1.0f ? c : mixed(frame.px[i], c, fade);
                 }
             }
-            float full = static_cast<float>((light.fx1 - light.fx0 + 1) * (light.fy1 - light.fy0 + 1)) * 0.08f;
-            strength = std::clamp(static_cast<float>(flames) / full, 0.12f, 1.0f);
         }
-        strength *= 0.88f + 0.12f * std::sin(time_ * 13.0f + static_cast<float>(i) * 2.1f) * std::sin(time_ * 7.3f);
-        glow(light.x, light.y, light.radius, light.r, light.g, light.b, strength);
-    }
-    // The flash of a bomb going off.
-    for (const Flash& f : flashes_) {
-        float k = 1.0f - f.age / 0.35f;
-        glow(f.x, f.y, 30.0f + 50.0f * k, 255, 196, 120, k * k * 1.6f);
     }
 }
 
+// ---------------------------------------------------------------------------
+// Light
+// ---------------------------------------------------------------------------
+
+void Game::computeLight(int camX, int camY) {
+    const World& world = engine_.world();
+    const int m = kLightMargin, w = kViewW + 2 * m, h = kViewH + 2 * m;
+    const int wx0 = camX - m, wy0 = camY - m;
+    lightX0_ = wx0;
+    lightY0_ = wy0;
+    lightOpacity_.assign(size_t(w) * h, kLightAir);
+    lightEmitters_.clear();
+    skyTop_.assign(size_t(w), h);
+
+    // What every cell in the window is, chunk by chunk.
+    for (int cy = World::chunkCoord(wy0); cy <= World::chunkCoord(wy0 + h - 1); ++cy) {
+        for (int cx = World::chunkCoord(wx0); cx <= World::chunkCoord(wx0 + w - 1); ++cx) {
+            const Chunk* chunk = world.findChunk(cx, cy);
+            int ox = cx * kChunkSize, oy = cy * kChunkSize;
+            int x0 = std::max(wx0, ox), x1 = std::min(wx0 + w - 1, ox + kChunkMask);
+            int y0 = std::max(wy0, oy), y1 = std::min(wy0 + h - 1, oy + kChunkMask);
+            for (int y = y0; y <= y1; ++y) {
+                size_t base = size_t(y - wy0) * w;
+                for (int x = x0; x <= x1; ++x) {
+                    size_t i = base + (x - wx0);
+                    if (!chunk) {
+                        bool rock = x >= 0 && x < kWorldW && y > scene_.surface[static_cast<size_t>(x)];
+                        lightOpacity_[i] = rock ? kLightSolid : kLightAir;
+                        continue;
+                    }
+                    const Cell& cell = chunk->at(x - ox, y - oy);
+                    if (cell.material == 0) continue;
+                    lightOpacity_[i] = lightClass_[cell.material];
+                    if (cell.burning()) lightEmitters_.push_back({x - wx0, y - wy0, emitColor_[flame_]});
+                    else if (glows(cell.material)) lightEmitters_.push_back({x - wx0, y - wy0, emitColor_[cell.material]});
+                }
+            }
+        }
+    }
+    for (const Particle& p : engine_.particles().particles()) {
+        if (p.cell.burning() || glows(p.cell.material)) {
+            lightEmitters_.push_back({static_cast<int>(p.x) - wx0, static_cast<int>(p.y) - wy0,
+                                      emitColor_[p.cell.burning() ? flame_ : p.cell.material]});
+        }
+    }
+    // Burning arrow heads and the flash of a blast.
+    for (const Arrow& a : arrows_) {
+        if (a.burning > 0.0f) lightEmitters_.push_back({static_cast<int>(a.x) - wx0, static_cast<int>(a.y) - 1 - wy0, emitColor_[flame_]});
+    }
+    for (const Flash& f : flashes_) {
+        float k = 1.0f - f.age / 0.35f;
+        Rgb c{2.8f * k, 2.2f * k, 1.4f * k};
+        for (int dy = -8; dy <= 8; dy += 2) {
+            for (int dx = -8; dx <= 8; dx += 2) {
+                if (dx * dx + dy * dy <= 64) lightEmitters_.push_back({static_cast<int>(f.x) + dx - wx0, static_cast<int>(f.y) + dy - wy0, c});
+            }
+        }
+    }
+
+    // Sky light: open columns, unless something solid roofs them over
+    // above the window.
+    for (int x = 0; x < w; ++x) {
+        int wx = wx0 + x;
+        bool roofed = false;
+        // Up through the chunks above the window, a chunk at a time.
+        for (int y = wy0 - 1; y >= std::max(0, wy0 - 200) && !roofed;) {
+            const Chunk* chunk = world.findChunk(World::chunkCoord(wx), World::chunkCoord(y));
+            int chunkTop = World::chunkCoord(y) * kChunkSize;
+            if (!chunk) {
+                roofed = wx >= 0 && wx < kWorldW && y > scene_.surface[static_cast<size_t>(wx)];
+                y = chunkTop - 1;
+                continue;
+            }
+            const int lx = wx & kChunkMask;
+            for (; y >= chunkTop && y >= wy0 - 200; --y) {
+                if (lightClass_[chunk->at(lx, y - chunkTop).material] == kLightSolid) {
+                    roofed = true;
+                    break;
+                }
+            }
+        }
+        if (roofed) {
+            skyTop_[size_t(x)] = -1;
+            continue;
+        }
+        int top = h;
+        for (int y = 0; y < h; ++y) {
+            if (lightOpacity_[size_t(y) * w + x] == kLightSolid) {
+                top = y;
+                break;
+            }
+        }
+        skyTop_[size_t(x)] = top;
+    }
+    groundTop_.resize(size_t(w));
+    for (int x = 0; x < w; ++x) {
+        int wx = std::clamp(wx0 + x, 0, kWorldW - 1);
+        groundTop_[size_t(x)] = scene_.surface[static_cast<size_t>(wx)] - wy0;
+    }
+    light_.compute(w, h, lightOpacity_, lightEmitters_, skyTop_, groundTop_, kSkyLight);
+}
+
+// Lit pixels take the light where they are; background pixels (sky,
+// backdrops) only pick up the glow of nearby fires and lamps.
+void Game::applyLight(Canvas& frame) {
+    for (int y = 0; y < kViewH; ++y) {
+        light_.row(y + kLightMargin, kLightMargin, kViewW, rowLight_, rowGlow_);
+        for (int x = 0; x < kViewW; ++x) {
+            size_t i = size_t(y) * kViewW + x;
+            uint8_t kind = mask_[i];
+            if (kind == kMaskEmissive) continue;
+            uint32_t c = frame.px[i];
+            int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+            if (kind == kMaskLit) {
+                const Rgb& l = rowLight_[size_t(x)];
+                r = static_cast<int>(r * l.r);
+                g = static_cast<int>(g * l.g);
+                b = static_cast<int>(b * l.b);
+            } else {
+                const Rgb& l = rowGlow_[size_t(x)];
+                r += static_cast<int>(l.r * 46.0f);
+                g += static_cast<int>(l.g * 46.0f);
+                b += static_cast<int>(l.b * 46.0f);
+            }
+            frame.px[i] = 0xFF000000u | (uint32_t(std::min(r, 255)) << 16) | (uint32_t(std::min(g, 255)) << 8) | uint32_t(std::min(b, 255));
+        }
+    }
+}
+
+
 void Game::render(Canvas& frame) {
+    PROFILE("render");
     const Vec2 cam = camera();
     const int camX = static_cast<int>(cam.x), camY = static_cast<int>(cam.y);
+    mask_.assign(size_t(kViewW) * kViewH, kMaskBackground);
 
     // Sky, then two backdrop layers that scroll slower than the world, both
     // across and (less) up and down. Below a layer's bottom row its last row
@@ -1264,6 +1582,7 @@ void Game::render(Canvas& frame) {
     };
     backdrop(farLayer_, 0.12f);
     backdrop(midLayer_, 0.4f);
+    drawSkylines(frame, cam);
 
     // Painted scenery that sits right behind the simulated world (around the camp).
     for (int y = 0; y < kViewH; ++y) {
@@ -1271,18 +1590,25 @@ void Game::render(Canvas& frame) {
         if (dy < 0 || dy >= scene_.decor.h) continue;
         for (int x = 0; x < kViewW; ++x) {
             uint32_t c = scene_.decor.get(camX + x - scene_.decorX, dy);
-            if (c >> 24) frame.px[size_t(y) * kViewW + x] = c;
+            if (c >> 24) {
+                frame.px[size_t(y) * kViewW + x] = c;
+                mask_[size_t(y) * kViewW + x] = kMaskLit;
+            }
         }
     }
 
-    // The simulated world: ground, hall, props, fire, water, everything.
+    // The simulated world: ground, buildings, props, fire, water, everything.
     drawCells(frame, camX, camY);
     const MaterialTable& mats = engine_.materials();
     for (const Particle& p : engine_.particles().particles()) {
-        frame.set(static_cast<int>(std::floor(p.x)) - camX, static_cast<int>(std::floor(p.y)) - camY, cellColor(p.cell, mats));
+        int x = static_cast<int>(std::floor(p.x)) - camX, y = static_cast<int>(std::floor(p.y)) - camY;
+        if (x < 0 || y < 0 || x >= kViewW || y >= kViewH) continue;
+        frame.px[size_t(y) * kViewW + x] = cellColor(p.cell, mats);
+        mask_[size_t(y) * kViewW + x] = glows(p.cell.material) ? kMaskEmissive : kMaskLit;
     }
 
-    // Horse and rider.
+    // Horse, rider, vials and arrows: whatever they change is lit like the world.
+    beforeFigures_ = frame.px;
     GroundFn footing = [this](float x, float yHint) { return groundUnder(x, yHint, 8, 10, 1); };
     HorseState horse = horseState();
     PersonState person = personState();
@@ -1293,26 +1619,6 @@ void Game::render(Canvas& frame) {
         HorsePose hp = horsePose(horse);
         frame.line(hp.muzzle.x - cam.x - horse.facing, hp.muzzle.y - cam.y, pose.handBack.x - cam.x, pose.handBack.y - cam.y,
                    rgb(74, 50, 32));
-    }
-    // The trail of the blade through the fast part of a swing.
-    if (swing_ >= 0.2f && swing_ <= 0.62f) {
-        // An arc swept by the outer part of the blade, fading with age.
-        const float f = static_cast<float>(person.facing);
-        int lastX = 0, lastY = 0;
-        bool haveLast = false;
-        for (int i = 0; i <= 28; ++i) {
-            float s = swing_ - i * 0.006f;
-            if (s < 0.18f) break;
-            float a = swingAngle(s) + 0.18f;
-            int x = static_cast<int>(std::floor(pose.shoulder.x + std::cos(a) * f * 16.0f - cam.x));
-            int y = static_cast<int>(std::floor(pose.shoulder.y + 1.0f + std::sin(a) * 16.0f - cam.y));
-            if (haveLast && x == lastX && y == lastY) continue;
-            int glow = std::max(0, 120 - i * 4);
-            frame.add(x, y, glow, glow, glow);
-            lastX = x;
-            lastY = y;
-            haveLast = true;
-        }
     }
     drawPerson(frame, person, pose, cam, footing);
     for (const Vial& v : vials_) drawVial(frame, v.x, v.y, v.angle, cam);
@@ -1334,13 +1640,44 @@ void Game::render(Canvas& frame) {
             }
         }
     }
+    for (size_t i = 0; i < frame.px.size(); ++i) {
+        if (frame.px[i] != beforeFigures_[i]) mask_[i] = kMaskLit;
+    }
 
-    drawLights(frame, camX, camY);
+    {
+        PROFILE("computeLight");
+        computeLight(camX, camY);
+    }
+    {
+        PROFILE("applyLight");
+        applyLight(frame);
+    }
+    drawArrowFlames(frame, camX, camY);
 
-    // A small "E" key over the saddle when the rider can mount.
-    if (!mounted_ && hop_ < 0.0f && std::fabs(player_.x - horse_.x) < 20.0f) {
-        int kx = static_cast<int>(horse_.x) - camX - 3;
-        int ky = static_cast<int>(horse_.drawY) - camY - 40 + static_cast<int>(std::lround(std::sin(time_ * 4.0f)));
+    // The trail of the blade through the fast part of a swing.
+    if (swing_ >= 0.2f && swing_ <= 0.62f) {
+        // An arc swept by the outer part of the blade, fading with age.
+        const float f = static_cast<float>(person.facing);
+        int lastX = 0, lastY = 0;
+        bool haveLast = false;
+        for (int i = 0; i <= 28; ++i) {
+            float s = swing_ - i * 0.006f;
+            if (s < 0.18f) break;
+            float a = swingAngle(s) + 0.18f;
+            int x = static_cast<int>(std::floor(pose.shoulder.x + std::cos(a) * f * 16.0f - cam.x));
+            int y = static_cast<int>(std::floor(pose.shoulder.y + 1.0f + std::sin(a) * 16.0f - cam.y));
+            if (haveLast && x == lastX && y == lastY) continue;
+            int glow = std::max(0, 90 - i * 3);
+            frame.add(x, y, glow, glow, glow);
+            lastX = x;
+            lastY = y;
+            haveLast = true;
+        }
+    }
+
+    // A small "E" key over whatever E would act on: a door or the horse.
+    auto keyHint = [&](int kx, int ky) {
+        ky += static_cast<int>(std::lround(std::sin(time_ * 4.0f)));
         frame.rect(kx, ky, 7, 8, rgb(40, 36, 34));
         frame.rect(kx + 1, ky, 5, 7, rgb(232, 226, 208));
         const uint32_t ink = rgb(40, 36, 34);
@@ -1348,6 +1685,11 @@ void Game::render(Canvas& frame) {
         frame.rect(kx + 2, ky + 1, 3, 1, ink);
         frame.rect(kx + 2, ky + 3, 2, 1, ink);
         frame.rect(kx + 2, ky + 5, 3, 1, ink);
+    };
+    if (const Door* door = doorInReach(); door && hop_ < 0.0f) {
+        keyHint(door->x0 + door->w / 2 - camX - 3, door->y0 - camY - 11);
+    } else if (!mounted_ && hop_ < 0.0f && std::fabs(player_.x - horse_.x) < 20.0f) {
+        keyHint(static_cast<int>(horse_.x) - camX - 3, static_cast<int>(horse_.drawY) - camY - 40);
     }
 
     hud::drawInventory(frame, hudScratch_, inventory_, inventoryOpen_, pointerInView_, pointerX_, pointerY_, time_);
